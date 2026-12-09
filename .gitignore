@@ -1,0 +1,13 @@
+# Original extracted game assets (do not publish)
+Original_Extracts/
+
+# .NET build outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# OS / Editor temp files
+Thumbs.db
+.DS_Store
