@@ -28,8 +28,9 @@ internal static class Program
     private const string PlEtcBuildDir =
         @"E:\Modding\WaterBreathingLS\Mod_Build\natives\stm\art\vfx\effecteditor\player\pl_cm\pl_etc";
 
-    private const string WaterUvsPath    = "Art/VFX/UVS/Common/11_cm_water_000.uvs";
-    private const string WaterGpuUvsPath = "Art/VFX/UVS/Common/11_cm_water_900.uvs";
+    private const string WaterUvsPath          = "Art/VFX/UVS/Common/11_cm_water_000.uvs";
+    private const string WaterGpuUvsPath       = "Art/VFX/UVS/Common/11_cm_water_900.uvs";
+    private const string SeamlessRibbonUvsPath = "Art/VFX/UVS/Common/11_cm_electrical_000.uvs";
 
     // Tier 1: Basic triangle/circle sleek blue water veil (11_pl_swordtrail_000 Group_4 = Longsword only)
     private static readonly Color BasicTrailColor    = Hex("#0088FFFF");
@@ -69,7 +70,7 @@ internal static class Program
         var failures = new List<string>();
 
         PatchAndVerify("11_it03_000.efx.5571972", Patch000, Verify000, failures);
-        PatchAndVerify("11_it03_001.efx.5571972", Patch001, Verify001, failures);
+        PatchAndVerify("11_it03_001.efx.5571972", Patch001, Verify001, failures, expectedAddedEntries: 3);
         PatchAndVerify("11_it03_002.efx.5571972", Patch002, Verify002, failures);
         PatchAndVerify("11_it03_003.efx.5571972", Patch003, Verify003, failures);
         PatchAndVerify("11_it03_004.efx.5571972", Patch004, Verify004, failures);
@@ -77,7 +78,7 @@ internal static class Program
         PatchAndVerify("11_it03_007.efx.5571972", Patch007, Verify007, failures);
         PatchAndVerify("11_it03_008.efx.5571972", Patch008, Verify008, failures);
         PatchAndVerify("11_it03_900.efx.5571972", Patch900, Verify900, failures);
-        PatchAndVerifyInDir(PlEtcOrigDir, PlEtcBuildDir, "11_pl_swordtrail_000.efx.5571972", PatchSwordTrail, VerifySwordTrail, failures);
+        PatchAndVerifyInDir(PlEtcOrigDir, PlEtcBuildDir, "11_pl_swordtrail_000.efx.5571972", PatchSwordTrail, VerifySwordTrail, failures, expectedAddedEntries: 1);
 
         Console.WriteLine("==========================================================================");
         if (failures.Count == 0)
@@ -96,8 +97,9 @@ internal static class Program
         string fileName,
         Action<EfxFile> patchAction,
         Action<EfxFile, List<string>> verifyAction,
-        List<string> failures) =>
-        PatchAndVerifyInDir(OriginalsDir, ModBuildDir, fileName, patchAction, verifyAction, failures);
+        List<string> failures,
+        int expectedAddedEntries = 0) =>
+        PatchAndVerifyInDir(OriginalsDir, ModBuildDir, fileName, patchAction, verifyAction, failures, expectedAddedEntries);
 
     private static void PatchAndVerifyInDir(
         string srcDir,
@@ -105,7 +107,8 @@ internal static class Program
         string fileName,
         Action<EfxFile> patchAction,
         Action<EfxFile, List<string>> verifyAction,
-        List<string> failures)
+        List<string> failures,
+        int expectedAddedEntries = 0)
     {
         string srcPath = Path.Combine(srcDir, fileName);
         string dstPath = Path.Combine(dstDir, fileName);
@@ -155,8 +158,8 @@ internal static class Program
 
         if (roundTrip.Header?.Version != EfxVersion.MHWilds)
             failures.Add($"{fileName}: Header version mismatch ({roundTrip.Header?.Version}).");
-        if (roundTrip.Entries.Count != origEntries)
-            failures.Add($"{fileName}: Entry count mismatch ({roundTrip.Entries.Count} vs {origEntries}).");
+        if (roundTrip.Entries.Count != origEntries + expectedAddedEntries)
+            failures.Add($"{fileName}: Entry count mismatch ({roundTrip.Entries.Count} vs {origEntries + expectedAddedEntries}).");
         if (roundTrip.Actions.Count != origActions)
             failures.Add($"{fileName}: Action count mismatch ({roundTrip.Actions.Count} vs {origActions}).");
 
@@ -209,102 +212,203 @@ internal static class Program
     }
 
     // =========================================================================
-    // 11_it03_001.efx.5571972 : Spirit Slash Sword Trails (Finalized Wave Upgrade)
+    // 11_it03_001.efx.5571972 : Spirit Slash Sword Trails (Multi-Layer Flow + Waves)
     // =========================================================================
     private static void Patch001(EfxFile efx)
     {
-        // 0_ribbon (Group_0: Crimson Slash / Spirit Blade I on Red Gauge - seamless 11_loopwater_000_ALBA stream, NO gaps!)
+        // Group_0 (Crimson Slash I-III & Spirit Blade Tier-3 Wave) - 3 synchronized layers:
+        // Clone from clean original 0_ribbon BEFORE mutating it.
+        var orig0  = RequireEntry(efx, "0_ribbon");
+        var water0 = CloneRibbonEntry(efx, orig0, "0_ribbon_water", newIndex: 15, uniqueIdBase: 400);
+        var foam0  = CloneRibbonEntry(efx, orig0, "0_ribbon_foam",  newIndex: 16, uniqueIdBase: 450);
+
+        // Layer 1: 0_ribbon (Unbroken Deep-Ocean Flow Base)
         {
-            var e = RequireEntry(efx, "0_ribbon");
-            // Seq 5..6 = 11_loopwater_000_ALBA.tex (verified from 11_cm_water_000.uvs.8!) — seamless looping water ribbon!
-            PatchUvSeq(e, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.15f);
-            PatchUvScroll(e, vScrollAdd: -0.025f, vScrollAddCoef: 0.98f);
+            PatchUvSeq(orig0, SeamlessRibbonUvsPath, seqMin: 4, seqMax: 5, patMin: 0, patMax: 1, playSpeed: 1.0f);
+            PatchUvScroll(orig0, vScrollAdd: -0.025f, vScrollAddCoef: 0.98f, resetOffset: true);
+            SetRibbonNodeBudget(orig0, 32);
+            SetSmoothAlphaFade(orig0);
 
-            var t3d = RequireAttr<EFXAttributeTransform3D>(e);
-            t3d.LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.52f);
+            RequireAttr<EFXAttributeTransform3D>(orig0).LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.52f);
+            RequireAttr<EFXAttributeShaderSettings>(orig0).LayerNegative = -1.5f;
 
-            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(orig0);
             rp.color1 = DeepOceanBlue;
-            rp.ukn22  = WithAlpha(FoamCyan, 0x00);
+            rp.ukn22  = WithAlpha(CobaltWaveBlue, 0x80);
             rp.ukn23  = CobaltWaveBlue;
-            rp.ukn24  = FoamCyan;
-            rp.ukn5   = 48f;
-            rp.ukn12  = 0.85f; // Width: spans ~85 cm along the blade
-            // Keep rp.ukn15 UNTOUCHED (original int 10 = ribbon segment count!)
-            rp.color4 = 20;    // Ribbon trail node count: long sweeping arc
-            rp.ukn27  = 0.35f; // HeadScale
+            rp.ukn24  = DeepOceanBlue;
+            rp.ukn5   = 28f;
+            rp.ukn12  = 0.84f;
+            rp.ukn16  = 0.35f;
+            rp.ukn27  = 0.35f;
 
-            var alpha = RequireAttr<EFXAttributeAlphaCorrection>(e);
-            alpha.LowPass = 1.15f; // Original: 2.0f -> smooth continuous water flow without carved holes
-
-            var life = RequireAttr<EFXAttributeLife>(e);
+            var life = RequireAttr<EFXAttributeLife>(orig0);
             life.KeepFrame   = new RangeI { r = 4, s = 4 };
             life.VanishFrame = new RangeI { r = 46, s = 46 };
 
-            var rgb = RequireAttr<EFXAttributeRgbCommon>(e);
+            var rgb = RequireAttr<EFXAttributeRgbCommon>(orig0);
             rgb.GreenChColor       = CobaltWaveBlue;
-            rgb.GreenChIntensity   = 7.5f;
-            rgb.GreenChVanishFrame = new RangeI { r = 30, s = 0 };
-            rgb.RedChColor         = FoamWhite;
-            rgb.RedChIntensity     = 11.5f;
+            rgb.GreenChIntensity   = 4.2f;
+            rgb.GreenChVanishFrame = new RangeI { r = 42, s = 0 };
+            rgb.RedChColor         = BrightOcean;
+            rgb.RedChIntensity     = 2.6f;
+            rgb.RedChAlphaToB      = 0.10f;
             rgb.RedChVanishFrame   = new RangeI { r = 46, s = 0 };
 
-            Console.WriteLine($"  [0_ribbon] LoopWater Seq5-6, LowPass=1.15, PosZ={t3d.LocalPosition.Z:F2}, Width={rp.ukn12:F2}, Nodes={rp.color4}, Life=4+{life.VanishFrame.r}f");
+            Console.WriteLine($"  [0_ribbon] BaseFlow SeamlessSeq4-5, Nodes=32, Width=0.84, DeepOcean");
         }
 
-        PatchRibbonR(efx, "1_ribbon_R", ukn5: 58f, width: 0.72f, scalePlace2: 0.28f, posZ: 0f, vanishFrame: null, seamless: false);
-        // Tier 2 (Group_3): continuous sleeker loopwater veil for Spirit Blade I-III / Roundslash / Iai Slash
-        PatchRibbonR(efx, "3_ribbon_R", ukn5: 40f, width: 0.56f, scalePlace2: 0.22f, posZ: -0.35f, vanishFrame: 34, seamless: true);
-
-        PatchRibbonG(efx, "1_ribbon_G", ukn5: 42f, width: 0.56f, scalePlace2: 0.28f, posZ: 0f, vanishFrame: 38, seamless: false);
-        PatchRibbonG(efx, "3_ribbon_G", ukn5: 28f, width: 0.42f, scalePlace2: 0.22f, posZ: -0.35f, vanishFrame: 28, seamless: true);
-
+        // Layer 2: 0_ribbon_water (Churning Turbulent Water-Wave Body on top)
         {
-            var e = RequireEntry(efx, "4_ribbon");
-            PatchUvSeq(e, WaterUvsPath, seqMin: 2, seqMax: 5, patMin: 10, patMax: 24, playSpeed: 1.10f);
+            PatchUvSeq(water0, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.15f);
+            PatchUvScroll(water0, vScrollAdd: -0.025f, vScrollAddCoef: 0.98f, resetOffset: true);
+            SetRibbonNodeBudget(water0, 32);
+            SetSmoothAlphaFade(water0);
 
-            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
+            RequireAttr<EFXAttributeTransform3D>(water0).LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.54f);
+            RequireAttr<EFXAttributeShaderSettings>(water0).LayerNegative = -1.8f;
+
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(water0);
+            rp.color1 = BrightOcean;
+            rp.ukn22  = WithAlpha(FoamCyan, 0x66);
+            rp.ukn23  = IceCyan;
+            rp.ukn24  = FoamWhite;
+            rp.ukn5   = 42f;
+            rp.ukn12  = 0.92f;
+            rp.ukn16  = 0.45f;
+            rp.ukn27  = 0.35f;
+
+            var life = RequireAttr<EFXAttributeLife>(water0);
+            life.KeepFrame   = new RangeI { r = 4, s = 4 };
+            life.VanishFrame = new RangeI { r = 44, s = 44 };
+
+            var rgb = RequireAttr<EFXAttributeRgbCommon>(water0);
+            rgb.GreenChColor       = IceCyan;
+            rgb.GreenChIntensity   = 6.5f;
+            rgb.GreenChVanishFrame = new RangeI { r = 36, s = 0 };
+            rgb.RedChColor         = FoamWhite;
+            rgb.RedChIntensity     = 10.5f;
+            rgb.RedChAlphaToB      = 0.15f;
+            rgb.RedChVanishFrame   = new RangeI { r = 44, s = 0 };
+
+            Console.WriteLine($"  [0_ribbon_water] WaveOverlay Seq5-6, Nodes=32, Width=0.92, Life=4+44f");
+        }
+
+        // Layer 3: 0_ribbon_foam (Whitewater Sea-Foam Spray Crest on top)
+        {
+            PatchUvSeq(foam0, WaterUvsPath, seqMin: 6, seqMax: 7, patMin: 0, patMax: 32, playSpeed: 0.85f);
+            PatchUvScroll(foam0, vScrollAdd: -0.018f, vScrollAddCoef: 0.98f, resetOffset: true);
+            SetRibbonNodeBudget(foam0, 32);
+            SetSmoothAlphaFade(foam0);
+
+            RequireAttr<EFXAttributeTransform3D>(foam0).LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.56f);
+            RequireAttr<EFXAttributeShaderSettings>(foam0).LayerNegative = -2.1f;
+
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(foam0);
+            rp.color1 = FoamCyan;
+            rp.ukn22  = WithAlpha(FoamWhite, 0x40);
+            rp.ukn23  = FoamWhite;
+            rp.ukn24  = FoamCyan;
+            rp.ukn5   = 26f;
+            rp.ukn12  = 0.96f;
+            rp.ukn16  = 0.35f;
+            rp.ukn27  = 0.30f;
+
+            var life = RequireAttr<EFXAttributeLife>(foam0);
+            life.KeepFrame   = new RangeI { r = 2, s = 2 };
+            life.VanishFrame = new RangeI { r = 32, s = 32 };
+
+            var rgb = RequireAttr<EFXAttributeRgbCommon>(foam0);
+            rgb.GreenChColor       = FoamWhite;
+            rgb.GreenChIntensity   = 4.0f;
+            rgb.GreenChVanishFrame = new RangeI { r = 28, s = 0 };
+            rgb.RedChColor         = FoamWhite;
+            rgb.RedChIntensity     = 5.5f;
+            rgb.RedChAlphaToB      = 0.15f;
+            rgb.RedChVanishFrame   = new RangeI { r = 32, s = 0 };
+
+            Console.WriteLine($"  [0_ribbon_foam] FoamOverlay Seq6-7, Nodes=32, Width=0.96, Life=2+32f");
+        }
+
+        PatchRibbonR(efx, "1_ribbon_R", ukn5: 36f, width: 0.72f, scalePlace2: 0.28f, posZ: 0f, vanishFrame: null);
+        PatchRibbonR(efx, "3_ribbon_R", ukn5: 28f, width: 0.56f, scalePlace2: 0.22f, posZ: -0.35f, vanishFrame: 34);
+
+        PatchRibbonG(efx, "1_ribbon_G", ukn5: 38f, width: 0.80f, scalePlace2: 0.28f, posZ: 0f, vanishFrame: 38, seamless: false);
+        PatchRibbonG(efx, "3_ribbon_G", ukn5: 34f, width: 0.64f, scalePlace2: 0.22f, posZ: -0.35f, vanishFrame: 30, seamless: true);
+
+        // Group_4 (Spinning Crimson Slash / 80f Spirit Trail) - 2 synchronized layers:
+        {
+            var orig4  = RequireEntry(efx, "4_ribbon");
+            var water4 = CloneRibbonEntry(efx, orig4, "4_ribbon_water", newIndex: 17, uniqueIdBase: 500);
+
+            // Base: Unbroken Deep-Ocean Ring
+            PatchUvSeq(orig4, SeamlessRibbonUvsPath, seqMin: 4, seqMax: 5, patMin: 0, patMax: 1, playSpeed: 1.0f);
+            PatchUvScroll(orig4, vScrollAdd: -0.030f, vScrollAddCoef: 0.96f, resetOffset: true);
+            SetRibbonNodeBudget(orig4, 28);
+            SetSmoothAlphaFade(orig4);
+
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(orig4);
             rp.color1 = DeepOceanBlue;
-            rp.ukn22  = WithAlpha(FoamWhite, 0x00);
-            rp.ukn23  = FoamCyan;
-            rp.ukn24  = WithAlpha(CobaltWaveBlue, 0x00);
+            rp.ukn22  = WithAlpha(CobaltWaveBlue, 0x40);
+            rp.ukn23  = CobaltWaveBlue;
+            rp.ukn24  = WithAlpha(DeepOceanBlue, 0x00);
             rp.ukn12  = 0.84f;
             rp.ukn29  = 0.35f;
 
-            var rgb = RequireAttr<EFXAttributeRgbCommon>(e);
+            var rgb = RequireAttr<EFXAttributeRgbCommon>(orig4);
             rgb.GreenChColor     = CobaltWaveBlue;
-            rgb.GreenChIntensity = 6.0f;
-            rgb.RedChColor       = FoamWhite;
-            rgb.RedChIntensity   = 2.8f;
+            rgb.GreenChIntensity = 5.0f;
+            rgb.RedChColor       = BrightOcean;
+            rgb.RedChIntensity   = 1.8f;
             rgb.RedChVanishFrame = new RangeI { r = 65, s = 0 };
 
-            Console.WriteLine($"  [4_ribbon] Width={rp.ukn12:F2}, SP2={rp.ukn29:F2}, G={Fmt(rgb.GreenChColor)}@{rgb.GreenChIntensity}, R={Fmt(rgb.RedChColor)}@{rgb.RedChIntensity}");
+            // Overlay: Churning Water Waves over the 80f ring
+            PatchUvSeq(water4, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.10f);
+            PatchUvScroll(water4, vScrollAdd: -0.030f, vScrollAddCoef: 0.96f, resetOffset: true);
+            SetRibbonNodeBudget(water4, 28);
+            SetSmoothAlphaFade(water4);
+            RequireAttr<EFXAttributeShaderSettings>(water4).LayerNegative = -0.5f;
+
+            var rpW = RequireAttr<EFXAttributeTypeRibbonParticle>(water4);
+            rpW.color1 = BrightOcean;
+            rpW.ukn22  = WithAlpha(FoamCyan, 0x40);
+            rpW.ukn23  = FoamCyan;
+            rpW.ukn24  = WithAlpha(DeepOceanBlue, 0x00);
+            rpW.ukn12  = 0.94f;
+            rpW.ukn29  = 0.38f;
+
+            var rgbW = RequireAttr<EFXAttributeRgbCommon>(water4);
+            rgbW.GreenChColor     = IceCyan;
+            rgbW.GreenChIntensity = 5.5f;
+            rgbW.RedChColor       = FoamWhite;
+            rgbW.RedChIntensity   = 4.2f;
+            rgbW.RedChVanishFrame = new RangeI { r = 60, s = 0 };
+
+            Console.WriteLine($"  [4_ribbon + 4_ribbon_water] Base(0.84) + WaveOverlay(Seq5-6, 0.94), Nodes=28");
         }
 
         PatchPlgTrail(RequireEntry(efx, "1_PLG_trail"), vanishFrame: null);
     }
 
-    private static void PatchRibbonR(EfxFile efx, string name, float ukn5, float width, float scalePlace2, float posZ, int? vanishFrame, bool seamless)
+    private static void PatchRibbonR(EfxFile efx, string name, float ukn5, float width, float scalePlace2, float posZ, int? vanishFrame)
     {
         var e = RequireEntry(efx, name);
-        if (seamless)
-            PatchUvSeq(e, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.10f);
-        else
-            PatchUvSeq(e, WaterUvsPath, seqMin: 2, seqMax: 5, patMin: 10, patMax: 24, playSpeed: 1.15f);
-        PatchUvScroll(e, vScrollAdd: seamless ? -0.025f : -0.018f, vScrollAddCoef: 0.98f);
+        PatchUvSeq(e, SeamlessRibbonUvsPath, seqMin: 4, seqMax: 5, patMin: 0, patMax: 1, playSpeed: 1.0f);
+        PatchUvScroll(e, vScrollAdd: -0.022f, vScrollAddCoef: 0.98f, resetOffset: true);
+        SetRibbonNodeBudget(e, 24);
+        SetSmoothAlphaFade(e);
 
         if (Math.Abs(posZ) > 0.001f)
             RequireAttr<EFXAttributeTransform3D>(e).LocalPosition = new System.Numerics.Vector3(0f, 0f, posZ);
 
         var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
         rp.color1 = CobaltWaveBlue;
-        rp.ukn22  = WithAlpha(DeepOceanBlue, 0x1A);
+        rp.ukn22  = WithAlpha(DeepOceanBlue, 0x66);
         rp.ukn23  = CobaltWaveBlue;
         rp.ukn24  = DeepOceanBlue;
         rp.ukn5   = ukn5;
         rp.ukn12  = width;
         rp.ukn29  = scalePlace2;
-        // Never touch rp.ukn15 (segment count!)
 
         var life = RequireAttr<EFXAttributeLife>(e);
         life.KeepFrame = new RangeI { r = 3, s = 3 };
@@ -314,32 +418,32 @@ internal static class Program
         var rgb = RequireAttr<EFXAttributeRgbCommon>(e);
         rgb.GreenChColor   = WithAlpha(CobaltWaveBlue, 0x00);
         rgb.RedChColor     = DeepOceanBlue;
-        rgb.RedChIntensity = vanishFrame.HasValue ? 1.40f : 1.55f;
+        rgb.RedChIntensity = vanishFrame.HasValue ? 1.25f : 1.35f;
 
-        Console.WriteLine($"  [{name}] Seamless={seamless}, PosZ={posZ:F2}, Width={rp.ukn12:F2}, SP2={rp.ukn29:F2}, Life=3+{life.VanishFrame.r}f, ukn5={rp.ukn5}");
+        Console.WriteLine($"  [{name}] BaseFlow SeamlessSeq4-5, Nodes=24, PosZ={posZ:F2}, Width={rp.ukn12:F2}, Life=3+{life.VanishFrame.r}f, ukn5={rp.ukn5}");
     }
 
     private static void PatchRibbonG(EfxFile efx, string name, float ukn5, float width, float scalePlace2, float posZ, int vanishFrame, bool seamless)
     {
         var e = RequireEntry(efx, name);
         if (seamless)
-            PatchUvSeq(e, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.0f);
+            PatchUvSeq(e, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.10f);
         else
             PatchUvSeq(e, WaterUvsPath, seqMin: 6, seqMax: 7, patMin: 0, patMax: 32, playSpeed: 0.85f);
+        SetRibbonNodeBudget(e, 24);
+        SetSmoothAlphaFade(e);
 
         if (Math.Abs(posZ) > 0.001f)
             RequireAttr<EFXAttributeTransform3D>(e).LocalPosition = new System.Numerics.Vector3(0f, 0f, posZ);
 
         var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
         rp.color1 = FoamCyan;
-        rp.ukn22  = WithAlpha(FoamWhite, 0x00);
+        rp.ukn22  = WithAlpha(FoamWhite, 0x40);
         rp.ukn23  = FoamWhite;
         rp.ukn24  = FoamCyan;
         rp.ukn5   = ukn5;
         rp.ukn12  = width;
         rp.ukn29  = scalePlace2;
-        if (seamless)
-            RequireAttr<EFXAttributeAlphaCorrection>(e).LowPass = 1.4f; // Original: 3.0f
 
         var life = RequireAttr<EFXAttributeLife>(e);
         life.KeepFrame   = new RangeI { r = 2, s = 2 };
@@ -347,62 +451,103 @@ internal static class Program
 
         var rgb = RequireAttr<EFXAttributeRgbCommon>(e);
         rgb.GreenChColor       = FoamWhite;
-        rgb.GreenChIntensity   = vanishFrame < 35 ? 1.35f : 1.65f;
+        rgb.GreenChIntensity   = vanishFrame < 35 ? 1.45f : 1.55f;
         rgb.GreenChKeepFrame   = new RangeI { r = 3, s = 0 };
         rgb.GreenChVanishFrame = new RangeI { r = vanishFrame, s = 0 };
         rgb.RedChColor         = WithAlpha(FoamCyan, 0x00);
 
-        Console.WriteLine($"  [{name}] Seamless={seamless}, PosZ={posZ:F2}, Width={rp.ukn12:F2}, SP2={rp.ukn29:F2}, Life=2+{life.VanishFrame.r}f, ukn5={rp.ukn5}");
+        Console.WriteLine($"  [{name}] WaveCrest {(seamless ? "Seq5-6" : "Seq6-7")}, Nodes=24, AlphaCurve, PosZ={posZ:F2}, Width={rp.ukn12:F2}, Life=2+{life.VanishFrame.r}f, ukn5={rp.ukn5}");
     }
 
     private static void Verify001(EfxFile efx, List<string> failures)
     {
         {
             var e = RequireEntry(efx, "0_ribbon");
-            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.15f, "11_it03_001", failures);
+            AssertUvSeq(e, SeamlessRibbonUvsPath, 4, 5, 0, 1, 1.0f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 32, "11_it03_001", failures);
             AssertFloat("0_ribbon.LocalPosition.Z", RequireAttr<EFXAttributeTransform3D>(e).LocalPosition.Z, -0.52f, "11_it03_001", failures);
             var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
-            AssertFloat("0_ribbon.Width(ukn12)", rp.ukn12, 0.85f, "11_it03_001", failures);
-            if (rp.color4 != 20) failures.Add($"11_it03_001[0_ribbon.color4]: mismatch ({rp.color4} vs 20).");
-            if (BitConverter.SingleToInt32Bits(rp.ukn15) != 10) failures.Add($"11_it03_001[0_ribbon.ukn15]: must stay 10.");
-            AssertFloat("0_ribbon.LowPass", RequireAttr<EFXAttributeAlphaCorrection>(e).LowPass, 1.15f, "11_it03_001", failures);
+            AssertFloat("0_ribbon.Width(ukn12)", rp.ukn12, 0.84f, "11_it03_001", failures);
+            if (rp.color4 != 5) failures.Add($"11_it03_001[0_ribbon.color4]: must stay 5 (got {rp.color4}).");
+            AssertFloat("0_ribbon.RedChAlphaToB", RequireAttr<EFXAttributeRgbCommon>(e).RedChAlphaToB, 0.10f, "11_it03_001", failures);
             AssertRangeI("0_ribbon.VanishFrame", RequireAttr<EFXAttributeLife>(e).VanishFrame, 46, 46, "11_it03_001", failures);
         }
         {
+            var e = RequireEntry(efx, "0_ribbon_water");
+            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.15f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 32, "11_it03_001", failures);
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
+            AssertFloat("0_ribbon_water.Width(ukn12)", rp.ukn12, 0.92f, "11_it03_001", failures);
+            if (rp.color4 != 5) failures.Add($"11_it03_001[0_ribbon_water.color4]: must stay 5 (got {rp.color4}).");
+            if (!e.Groups.Contains("Group_0")) failures.Add("11_it03_001[0_ribbon_water]: missing Group_0.");
+        }
+        {
+            var e = RequireEntry(efx, "0_ribbon_foam");
+            AssertUvSeq(e, WaterUvsPath, 6, 7, 0, 32, 0.85f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 32, "11_it03_001", failures);
+            var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
+            AssertFloat("0_ribbon_foam.Width(ukn12)", rp.ukn12, 0.96f, "11_it03_001", failures);
+            if (rp.color4 != 5) failures.Add($"11_it03_001[0_ribbon_foam.color4]: must stay 5 (got {rp.color4}).");
+            if (!e.Groups.Contains("Group_0")) failures.Add("11_it03_001[0_ribbon_foam]: missing Group_0.");
+        }
+        {
             var e = RequireEntry(efx, "1_ribbon_R");
-            AssertUvSeq(e, WaterUvsPath, 2, 5, 10, 24, 1.15f, "11_it03_001", failures);
+            AssertUvSeq(e, SeamlessRibbonUvsPath, 4, 5, 0, 1, 1.0f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 24, "11_it03_001", failures);
             var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
             AssertFloat("1_ribbon_R.Width(ukn12)", rp.ukn12, 0.72f, "11_it03_001", failures);
-            AssertFloat("1_ribbon_R.ukn5", rp.ukn5, 58f, "11_it03_001", failures);
+            AssertFloat("1_ribbon_R.ukn5", rp.ukn5, 36f, "11_it03_001", failures);
         }
         {
             var e = RequireEntry(efx, "3_ribbon_R");
-            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.10f, "11_it03_001", failures);
+            AssertUvSeq(e, SeamlessRibbonUvsPath, 4, 5, 0, 1, 1.0f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 24, "11_it03_001", failures);
             var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
             AssertFloat("3_ribbon_R.Width(ukn12)", rp.ukn12, 0.56f, "11_it03_001", failures);
-            AssertFloat("3_ribbon_R.ukn5", rp.ukn5, 40f, "11_it03_001", failures);
+            AssertFloat("3_ribbon_R.ukn5", rp.ukn5, 28f, "11_it03_001", failures);
         }
         {
             var e = RequireEntry(efx, "1_ribbon_G");
             AssertUvSeq(e, WaterUvsPath, 6, 7, 0, 32, 0.85f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 24, "11_it03_001", failures);
             var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
-            AssertFloat("1_ribbon_G.Width(ukn12)", rp.ukn12, 0.56f, "11_it03_001", failures);
-            AssertFloat("1_ribbon_G.ukn5", rp.ukn5, 42f, "11_it03_001", failures);
+            AssertFloat("1_ribbon_G.Width(ukn12)", rp.ukn12, 0.80f, "11_it03_001", failures);
+            AssertFloat("1_ribbon_G.ukn5", rp.ukn5, 38f, "11_it03_001", failures);
             AssertRangeI("1_ribbon_G.VanishFrame", RequireAttr<EFXAttributeLife>(e).VanishFrame, 38, 38, "11_it03_001", failures);
         }
         {
             var e = RequireEntry(efx, "3_ribbon_G");
-            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.0f, "11_it03_001", failures);
+            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.10f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 24, "11_it03_001", failures);
             var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
-            AssertFloat("3_ribbon_G.Width(ukn12)", rp.ukn12, 0.42f, "11_it03_001", failures);
-            AssertFloat("3_ribbon_G.ukn5", rp.ukn5, 28f, "11_it03_001", failures);
-            AssertRangeI("3_ribbon_G.VanishFrame", RequireAttr<EFXAttributeLife>(e).VanishFrame, 28, 28, "11_it03_001", failures);
+            AssertFloat("3_ribbon_G.Width(ukn12)", rp.ukn12, 0.64f, "11_it03_001", failures);
+            AssertFloat("3_ribbon_G.ukn5", rp.ukn5, 34f, "11_it03_001", failures);
+            AssertRangeI("3_ribbon_G.VanishFrame", RequireAttr<EFXAttributeLife>(e).VanishFrame, 30, 30, "11_it03_001", failures);
         }
         {
             var e = RequireEntry(efx, "4_ribbon");
-            AssertUvSeq(e, WaterUvsPath, 2, 5, 10, 24, 1.10f, "11_it03_001", failures);
+            AssertUvSeq(e, SeamlessRibbonUvsPath, 4, 5, 0, 1, 1.0f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 28, "11_it03_001", failures);
             AssertFloat("4_ribbon.Width(ukn12)", RequireAttr<EFXAttributeTypeRibbonParticle>(e).ukn12, 0.84f, "11_it03_001", failures);
         }
+        {
+            var e = RequireEntry(efx, "4_ribbon_water");
+            AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.10f, "11_it03_001", failures);
+            AssertSmoothAlphaFade(e, "11_it03_001", failures);
+            AssertRibbonNodeBudget(e, 28, "11_it03_001", failures);
+            AssertFloat("4_ribbon_water.Width(ukn12)", RequireAttr<EFXAttributeTypeRibbonParticle>(e).ukn12, 0.94f, "11_it03_001", failures);
+            if (!e.Groups.Contains("Group_4")) failures.Add("11_it03_001[4_ribbon_water]: missing Group_4.");
+        }
+        AssertGroupEntryCount(efx, "Group_0", 3, "11_it03_001", failures);
+        AssertGroupEntryCount(efx, "Group_4", 2, "11_it03_001", failures);
         VerifyPlgTrail(RequireEntry(efx, "1_PLG_trail"), "11_it03_001", "1_PLG_trail", null, failures);
     }
 
@@ -861,23 +1006,23 @@ internal static class Program
         e.Attributes.Clear();
         e.Attributes.AddRange(template.Attributes);
 
-        // Configure sleek Tier-1 thin blue water veil (Seq 5..6 = 11_loopwater_000_ALBA seamless)
-        PatchUvSeq(e, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.0f);
-        PatchUvScroll(e, vScrollAdd: -0.020f, vScrollAddCoef: 0.98f);
+        // Configure sleek Tier-1 thin blue water veil (BaseFlow + Rippling Water Overlay in Group_4)
+        PatchUvSeq(e, SeamlessRibbonUvsPath, seqMin: 4, seqMax: 5, patMin: 0, patMax: 1, playSpeed: 1.0f);
+        PatchUvScroll(e, vScrollAdd: -0.020f, vScrollAddCoef: 0.98f, resetOffset: true);
+        SetRibbonNodeBudget(e, 24);
+        SetSmoothAlphaFade(e);
 
         RequireAttr<EFXAttributeTransform3D>(e).LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.35f);
 
         var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
         rp.color1 = DeepOceanBlue;
-        rp.ukn22  = WithAlpha(FoamCyan, 0x00);
+        rp.ukn22  = WithAlpha(CobaltWaveBlue, 0x66);
         rp.ukn23  = CobaltWaveBlue;
-        rp.ukn24  = FoamCyan;
-        rp.ukn5   = 26f;   // Subtle translucent veil (Tier 3 is 48-58f)
-        rp.ukn12  = 0.30f; // Sleek thin veil along blade (Tier 2 is 0.56, Tier 3 is 0.85)
-        rp.color4 = 12;    // Clean graceful arc
+        rp.ukn24  = DeepOceanBlue;
+        rp.ukn5   = 16f;
+        rp.ukn12  = 0.30f;
+        rp.ukn16  = 0.35f;
         rp.ukn27  = 0.25f;
-
-        RequireAttr<EFXAttributeAlphaCorrection>(e).LowPass = 1.2f;
 
         var life = RequireAttr<EFXAttributeLife>(e);
         life.KeepFrame   = new RangeI { r = 1, s = 1 };
@@ -885,23 +1030,69 @@ internal static class Program
 
         var rgb = RequireAttr<EFXAttributeRgbCommon>(e);
         rgb.GreenChColor       = CobaltWaveBlue;
-        rgb.GreenChIntensity   = 4.5f;
-        rgb.GreenChVanishFrame = new RangeI { r = 14, s = 0 };
-        rgb.RedChColor         = FoamCyan;
-        rgb.RedChIntensity     = 6.5f;
+        rgb.GreenChIntensity   = 2.8f;
+        rgb.GreenChVanishFrame = new RangeI { r = 18, s = 0 };
+        rgb.RedChColor         = BrightOcean;
+        rgb.RedChIntensity     = 2.0f;
+        rgb.RedChAlphaToB      = 0.10f;
         rgb.RedChVanishFrame   = new RangeI { r = 20, s = 0 };
 
-        Console.WriteLine($"  [4_PLG_trail] Tier-1 LS ribbon veil (from 0_ribbon shader): LoopWater Seq5-6, PosZ=-0.35, Width=0.30, Nodes=12, Life=1+20f, ukn5=26");
+        // Clone into 4_PLG_trail_water (Subtle Rippling Water Veil Overlay)
+        var waterE = CloneRibbonEntry(efx, e, "4_PLG_trail_water", newIndex: 12, uniqueIdBase: 600);
+        PatchUvSeq(waterE, WaterUvsPath, seqMin: 5, seqMax: 6, patMin: 0, patMax: 1, playSpeed: 1.10f);
+        PatchUvScroll(waterE, vScrollAdd: -0.020f, vScrollAddCoef: 0.98f, resetOffset: true);
+        SetRibbonNodeBudget(waterE, 24);
+        SetSmoothAlphaFade(waterE);
+
+        RequireAttr<EFXAttributeTransform3D>(waterE).LocalPosition = new System.Numerics.Vector3(0f, 0f, -0.37f);
+        RequireAttr<EFXAttributeShaderSettings>(waterE).LayerNegative = -1.8f;
+
+        var rpW = RequireAttr<EFXAttributeTypeRibbonParticle>(waterE);
+        rpW.color1 = BrightOcean;
+        rpW.ukn22  = WithAlpha(FoamCyan, 0x40);
+        rpW.ukn23  = IceCyan;
+        rpW.ukn24  = FoamCyan;
+        rpW.ukn5   = 24f;
+        rpW.ukn12  = 0.36f;
+        rpW.ukn16  = 0.45f;
+        rpW.ukn27  = 0.25f;
+
+        var lifeW = RequireAttr<EFXAttributeLife>(waterE);
+        lifeW.KeepFrame   = new RangeI { r = 1, s = 1 };
+        lifeW.VanishFrame = new RangeI { r = 18, s = 18 };
+
+        var rgbW = RequireAttr<EFXAttributeRgbCommon>(waterE);
+        rgbW.GreenChColor       = IceCyan;
+        rgbW.GreenChIntensity   = 4.0f;
+        rgbW.GreenChVanishFrame = new RangeI { r = 16, s = 0 };
+        rgbW.RedChColor         = FoamWhite;
+        rgbW.RedChIntensity     = 6.0f;
+        rgbW.RedChAlphaToB      = 0.15f;
+        rgbW.RedChVanishFrame   = new RangeI { r = 18, s = 0 };
+
+        Console.WriteLine($"  [4_PLG_trail + 4_PLG_trail_water] Base(0.30) + WaterOverlay(Seq5-6, 0.36), Nodes=24");
     }
 
     private static void VerifySwordTrail(EfxFile efx, List<string> failures)
     {
         var e = RequireEntry(efx, "4_PLG_trail");
-        AssertUvSeq(e, WaterUvsPath, 5, 6, 0, 1, 1.0f, "11_pl_swordtrail_000", failures);
+        AssertUvSeq(e, SeamlessRibbonUvsPath, 4, 5, 0, 1, 1.0f, "11_pl_swordtrail_000", failures);
+        AssertSmoothAlphaFade(e, "11_pl_swordtrail_000", failures);
+        AssertRibbonNodeBudget(e, 24, "11_pl_swordtrail_000", failures);
         var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(e);
         AssertColor("4_PLG_trail.color1", rp.color1, DeepOceanBlue, "11_pl_swordtrail_000", failures);
         AssertFloat("4_PLG_trail.Width(ukn12)", rp.ukn12, 0.30f, "11_pl_swordtrail_000", failures);
+        if (rp.color4 != 5) failures.Add($"11_pl_swordtrail_000[4_PLG_trail.color4]: must stay 5 (got {rp.color4}).");
+        AssertFloat("4_PLG_trail.RedChAlphaToB", RequireAttr<EFXAttributeRgbCommon>(e).RedChAlphaToB, 0.10f, "11_pl_swordtrail_000", failures);
         AssertRangeI("4_PLG_trail.VanishFrame", RequireAttr<EFXAttributeLife>(e).VanishFrame, 20, 20, "11_pl_swordtrail_000", failures);
+
+        var w = RequireEntry(efx, "4_PLG_trail_water");
+        AssertUvSeq(w, WaterUvsPath, 5, 6, 0, 1, 1.10f, "11_pl_swordtrail_000", failures);
+        AssertSmoothAlphaFade(w, "11_pl_swordtrail_000", failures);
+        AssertRibbonNodeBudget(w, 24, "11_pl_swordtrail_000", failures);
+        AssertFloat("4_PLG_trail_water.Width(ukn12)", RequireAttr<EFXAttributeTypeRibbonParticle>(w).ukn12, 0.36f, "11_pl_swordtrail_000", failures);
+        AssertGroupEntryCount(efx, "Group_4", 3, "11_pl_swordtrail_000", failures);
+
         // Ensure other weapon trails stay untouched (#FFFFFFFF)
         AssertColor("0_PLG_trail.Color", RequireAttr<EFXAttributeTypePolygonTrail>(RequireEntry(efx, "0_PLG_trail")).Color, Hex("#FFFFFFFF"), "11_pl_swordtrail_000", failures);
         AssertColor("1_PLG_trail.Color", RequireAttr<EFXAttributeTypePolygonTrail>(RequireEntry(efx, "1_PLG_trail")).Color, Hex("#FFFFFFFF"), "11_pl_swordtrail_000", failures);
@@ -976,11 +1167,77 @@ internal static class Program
         uvs.PlaySpeed  = new ReeLib.via.Range { r = playSpeed, s = playSpeed };
     }
 
-    private static void PatchUvScroll(EFXEntry entry, float vScrollAdd, float vScrollAddCoef)
+    private static void PatchUvScroll(EFXEntry entry, float vScrollAdd, float vScrollAddCoef, bool resetOffset = false)
     {
         var scr = RequireAttr<EFXAttributeUVScroll>(entry);
         scr.vScrollAdd     = new ReeLib.via.Range { r = 0f, s = vScrollAdd };
         scr.vScrollAddCoef = new ReeLib.via.Range { r = 0f, s = vScrollAddCoef };
+        if (resetOffset)
+            scr.vScrollOffset = new ReeLib.via.Range { r = 0f, s = 0f };
+    }
+
+    private static void SetRibbonNodeBudget(EFXEntry entry, uint nodes)
+    {
+        var sp = RequireAttr<EFXAttributeSpawn>(entry);
+        sp.MaxParticles     = nodes;
+        sp.ParticleInterval = nodes;
+        var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(entry);
+        rp.ukn15 = BitConverter.Int32BitsToSingle((int)nodes);
+    }
+
+    private static void SetSmoothAlphaFade(EFXEntry entry)
+    {
+        var alpha = RequireAttr<EFXAttributeAlphaCorrection>(entry);
+        alpha.Flags      = 1; // AlphaCorrectionMode_AlphaCurve (no erosion holes)
+        alpha.LowPass    = 1.0f;
+        alpha.HighPass   = 1.0f;
+        alpha.CurveConst = 0.0f;
+    }
+
+    private static void AssertRibbonNodeBudget(EFXEntry entry, uint expectedNodes, string file, List<string> failures)
+    {
+        var sp = RequireAttr<EFXAttributeSpawn>(entry);
+        var rp = RequireAttr<EFXAttributeTypeRibbonParticle>(entry);
+        int ukn15Int = BitConverter.SingleToInt32Bits(rp.ukn15);
+        if (sp.MaxParticles != expectedNodes || sp.ParticleInterval != expectedNodes || ukn15Int != (int)expectedNodes)
+            failures.Add($"{file}[{entry.name}]: Ribbon node budget mismatch (Max={sp.MaxParticles}, Int={sp.ParticleInterval}, ukn15={ukn15Int} vs {expectedNodes}).");
+    }
+
+    private static EFXEntry CloneRibbonEntry(EfxFile efx, EFXEntry source, string newName, int newIndex, int uniqueIdBase)
+    {
+        var clone = source.Clone();
+        clone.name  = newName;
+        clone.index = newIndex;
+        int uid = uniqueIdBase;
+        foreach (var attr in clone.Attributes)
+        {
+            if (attr is not EFXAttributeEffectOptimizeShader)
+                attr.UniqueID = uid++;
+        }
+        efx.Entries.Add(clone);
+        return clone;
+    }
+
+    private static void AssertGroupEntryCount(EfxFile efx, string groupName, int expectedCount, string file, List<string> failures)
+    {
+        var grp = efx.EffectGroups.FirstOrDefault(g => g.groupName == groupName);
+        if (grp == null)
+        {
+            failures.Add($"{file}[{groupName}]: EffectGroup not found.");
+            return;
+        }
+        int len = grp.efxEntryIndexes?.Length ?? 0;
+        if (grp.valueCount != expectedCount || len != expectedCount)
+            failures.Add($"{file}[{groupName}]: Entry count mismatch (valueCount={grp.valueCount}, len={len} vs {expectedCount}).");
+    }
+
+    private static void AssertSmoothAlphaFade(EFXEntry entry, string file, List<string> failures)
+    {
+        var alpha = RequireAttr<EFXAttributeAlphaCorrection>(entry);
+        if (alpha.Flags != 1)
+            failures.Add($"{file}[{entry.name}]: AlphaCorrection.Flags mismatch ({alpha.Flags} vs 1).");
+        AssertFloat($"{entry.name}.AlphaCorrection.LowPass", alpha.LowPass, 1.0f, file, failures);
+        AssertFloat($"{entry.name}.AlphaCorrection.HighPass", alpha.HighPass, 1.0f, file, failures);
     }
 
     private static EfxFile GetEmbeddedEfx(EfxFile parent, string actionName)
