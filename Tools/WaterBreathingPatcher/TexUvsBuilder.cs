@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using GDeflateNet;
 using Hexa.NET.DirectXTex;
 using ReeLib;
@@ -139,7 +141,7 @@ internal static class TexUvsBuilder
             path = CustomTextureRelPath,
         });
         var seq = new SequenceBlock();
-        seq.patterns.Add(new UvsPattern
+        var pat = new UvsPattern
         {
             flags = 0,
             left = 0f,
@@ -147,8 +149,13 @@ internal static class TexUvsBuilder
             right = 1f,
             bottom = 1f,
             textureIndex = 0,
-            cutoutUVCount = 0,
-        });
+            cutoutUVCount = 4,
+        };
+        pat.cutoutUVs.Add(new Vector2(0f, 0f));
+        pat.cutoutUVs.Add(new Vector2(0f, 1f));
+        pat.cutoutUVs.Add(new Vector2(1f, 1f));
+        pat.cutoutUVs.Add(new Vector2(1f, 0f));
+        seq.patterns.Add(pat);
         uvs.Sequences.Add(seq);
 
         using (var outStream = File.Create(outUvsPath))
@@ -179,6 +186,11 @@ internal static class TexUvsBuilder
                 failures.Add($"11_wb_water_000.uvs.8: Pattern UV mismatch ({p.left},{p.top}..{p.right},{p.bottom}, tex={p.textureIndex}).");
         }
 
-        Console.WriteLine($"  UVS Round-trip OK: Textures={rt.Textures.Count} ('{rt.Textures[0].path}'), Sequences={rt.Sequences.Count}, Patterns={rt.Sequences[0].patterns.Count}, UV=0..1");
+        byte[] rawUvs = File.ReadAllBytes(outUvsPath);
+        int rawCutoutCount = BitConverter.ToInt32(rawUvs, (int)rt.Header.patternOffset + 28);
+        if (rawCutoutCount < 0)
+            failures.Add($"11_wb_water_000.uvs.8: Invalid raw cutoutUVCount={rawCutoutCount} (0x{rawCutoutCount:X8}) at patternOffset+28!");
+
+        Console.WriteLine($"  UVS Round-trip OK: Textures={rt.Textures.Count} ('{rt.Textures[0].path}'), Sequences={rt.Sequences.Count}, Patterns={rt.Sequences[0].patterns.Count}, CutoutUVs={rawCutoutCount}, UV=0..1");
     }
 }
