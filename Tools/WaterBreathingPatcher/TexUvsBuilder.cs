@@ -141,21 +141,27 @@ internal static class TexUvsBuilder
             path = CustomTextureRelPath,
         });
         var seq = new SequenceBlock();
-        var pat = new UvsPattern
+        const int patternCount = WaterTextureGenerator.StripCount; // 8
+        for (int k = 0; k < patternCount; k++)
         {
-            flags = 0,
-            left = 0f,
-            top = 0f,
-            right = 1f,
-            bottom = 1f,
-            textureIndex = 0,
-            cutoutUVCount = 4,
-        };
-        pat.cutoutUVs.Add(new Vector2(0f, 0f));
-        pat.cutoutUVs.Add(new Vector2(0f, 1f));
-        pat.cutoutUVs.Add(new Vector2(1f, 1f));
-        pat.cutoutUVs.Add(new Vector2(1f, 0f));
-        seq.patterns.Add(pat);
+            float left = k / (float)patternCount;
+            float right = (k + 1) / (float)patternCount;
+            var pat = new UvsPattern
+            {
+                flags = 0,
+                left = left,
+                top = 0f,
+                right = right,
+                bottom = 1f,
+                textureIndex = 0,
+                cutoutUVCount = 4,
+            };
+            pat.cutoutUVs.Add(new Vector2(left, 0f));
+            pat.cutoutUVs.Add(new Vector2(left, 1f));
+            pat.cutoutUVs.Add(new Vector2(right, 1f));
+            pat.cutoutUVs.Add(new Vector2(right, 0f));
+            seq.patterns.Add(pat);
+        }
         uvs.Sequences.Add(seq);
 
         using (var outStream = File.Create(outUvsPath))
@@ -177,20 +183,28 @@ internal static class TexUvsBuilder
         }
         if (rt.Textures.Count != 1 || rt.Textures[0].path != CustomTextureRelPath)
             failures.Add($"11_wb_water_000.uvs.8: Texture entry mismatch (Count={rt.Textures.Count}, Path='{rt.Textures.FirstOrDefault()?.path}').");
-        if (rt.Sequences.Count != 1 || rt.Sequences[0].patterns.Count != 1)
-            failures.Add($"11_wb_water_000.uvs.8: Sequence/Pattern count mismatch.");
-        else
+        if (rt.Sequences.Count != 1 || rt.Sequences[0].patterns.Count != patternCount)
         {
-            var p = rt.Sequences[0].patterns[0];
-            if (p.left != 0f || p.top != 0f || p.right != 1f || p.bottom != 1f || p.textureIndex != 0)
-                failures.Add($"11_wb_water_000.uvs.8: Pattern UV mismatch ({p.left},{p.top}..{p.right},{p.bottom}, tex={p.textureIndex}).");
+            failures.Add($"11_wb_water_000.uvs.8: Sequence/Pattern count mismatch (Seq={rt.Sequences.Count}, Pat={rt.Sequences.FirstOrDefault()?.patterns.Count}).");
+            return;
         }
 
         byte[] rawUvs = File.ReadAllBytes(outUvsPath);
-        int rawCutoutCount = BitConverter.ToInt32(rawUvs, (int)rt.Header.patternOffset + 28);
-        if (rawCutoutCount < 0)
-            failures.Add($"11_wb_water_000.uvs.8: Invalid raw cutoutUVCount={rawCutoutCount} (0x{rawCutoutCount:X8}) at patternOffset+28!");
+        for (int k = 0; k < patternCount; k++)
+        {
+            var p = rt.Sequences[0].patterns[k];
+            float expLeft = k / (float)patternCount;
+            float expRight = (k + 1) / (float)patternCount;
+            if (Math.Abs(p.left - expLeft) > 1e-6f || p.top != 0f || Math.Abs(p.right - expRight) > 1e-6f || p.bottom != 1f || p.textureIndex != 0)
+                failures.Add($"11_wb_water_000.uvs.8: Pattern[{k}] UV mismatch ({p.left},{p.top}..{p.right},{p.bottom}, tex={p.textureIndex}).");
+            if (p.cutoutUVCount != 4 || p.cutoutUVs.Count != 4)
+                failures.Add($"11_wb_water_000.uvs.8: Pattern[{k}] cutoutUVs mismatch (count={p.cutoutUVCount}, list={p.cutoutUVs.Count}).");
 
-        Console.WriteLine($"  UVS Round-trip OK: Textures={rt.Textures.Count} ('{rt.Textures[0].path}'), Sequences={rt.Sequences.Count}, Patterns={rt.Sequences[0].patterns.Count}, CutoutUVs={rawCutoutCount}, UV=0..1");
+            int rawCutoutCount = BitConverter.ToInt32(rawUvs, (int)p.Start + 28);
+            if (rawCutoutCount != 4)
+                failures.Add($"11_wb_water_000.uvs.8: Pattern[{k}] raw cutoutUVCount={rawCutoutCount} (0x{rawCutoutCount:X8}) != 4 at offset 0x{p.Start + 28:X}!");
+        }
+
+        Console.WriteLine($"  UVS Round-trip OK: Textures={rt.Textures.Count} ('{rt.Textures[0].path}'), Sequences={rt.Sequences.Count}, Patterns={rt.Sequences[0].patterns.Count} (all cutoutUVCount==4), UV=0..1");
     }
 }
