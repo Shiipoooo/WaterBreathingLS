@@ -1,18 +1,41 @@
 using System;
 using System.IO;
+using GDeflateNet;
+using Hexa.NET.DirectXTex;
+using ReeLib;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
 namespace WaterBreathingPatcher;
 
 /// <summary>
-/// Deterministically generates a 100% vertically seamless 512x1024 water-wave ribbon texture
-/// (RGBA8) tailored for MHWilds TypeRibbonParticle + RgbCommon, and exports PNG previews.
+/// Synthesizes a 100% vertically seamless 512x1024 water-wave ribbon texture (RGBA8)
+/// directly from Capcom's high-res fluid-simulation cells (11_loopwater_000_alba + 11_water_000_alba)
+/// so it preserves authentic liquid holes, splashing tendrils, and crisp edge droplets.
 /// </summary>
 internal static class WaterTextureGenerator
 {
     public const int Width = 512;
     public const int Height = 1024;
+
+    private const string LoopWaterStreamingTex =
+        @"E:\Modding\WaterBreathingLS\Original_Extracts\natives\stm\streaming\art\vfx\texture\common\sequence\11_loopwater_000_alba.tex.241106027";
+    private const string WaterStreamingTex =
+        @"E:\Modding\WaterBreathingLS\Original_Extracts\natives\stm\streaming\art\vfx\texture\common\sequence\11_water_000_alba.tex.241106027";
+
+    private readonly struct RgbaImage
+    {
+        public readonly int W;
+        public readonly int H;
+        public readonly byte[] Pixels;
+
+        public RgbaImage(int w, int h, byte[] pixels)
+        {
+            W = w;
+            H = h;
+            Pixels = pixels;
+        }
+    }
 
     public static byte[] GenerateAndExportPreviews(string wipDir)
     {
@@ -28,88 +51,219 @@ internal static class WaterTextureGenerator
 
     public static byte[] GenerateRgba()
     {
-        byte[] rgba = new byte[Width * Height * 4];
+        var loopImg  = DecodeStreamingTexToRgba(LoopWaterStreamingTex);  // 1024x512, 16x4 grid (64 cells of 64x128)
+        var waterImg = DecodeStreamingTexToRgba(WaterStreamingTex);      // 2048x2048, 8x8 grid (64 cells of 256x256)
 
+        float[] accR = new float[Width * Height];
+        float[] accG = new float[Width * Height];
+        float[] accB = new float[Width * Height];
+        float[] accA = new float[Width * Height];
+
+        // 1. Primary core stream: 12 overlapping 11_loopwater cells (16 cols x 4 rows)
+        // Varied non-adjacent frames across all 4 rows for organic non-repetitive splashing water
+        int[] loopFrames = { 2, 19, 37, 52, 9, 27, 43, 58, 14, 31, 47, 61 };
+        float[] loopXOffsets = { -18f, 22f, -26f, 16f, -12f, 28f, -22f, 14f, -24f, 20f, -16f, 24f };
+        float[] loopScalesW  = { 300f, 330f, 290f, 340f, 310f, 320f, 295f, 335f, 305f, 325f, 290f, 330f };
+        float[] loopScalesH  = { 350f, 380f, 340f, 390f, 360f, 370f, 345f, 385f, 355f, 375f, 340f, 380f };
+
+        for (int i = 0; i < loopFrames.Length; i++)
+        {
+            int frame = loopFrames[i];
+            int col = frame % 16;
+            int row = frame / 16;
+            int cellW = loopImg.W / 16; // 64
+            int cellH = loopImg.H / 4;  // 128
+
+            float cy = (i + 0.5f) * (Height / (float)loopFrames.Length);
+            float cx = Width * 0.5f + loopXOffsets[i];
+            bool flipX = (i % 2) == 1;
+
+            StampCellPeriodic(
+                loopImg, col * cellW, row * cellH, cellW, cellH,
+                cx, cy, loopScalesW[i], loopScalesH[i], flipX,
+                weight: 1.0f, featherTopBottom: 0.14f,
+                accR, accG, accB, accA);
+        }
+
+        // 2. Ultra-sharp splash & droplet accent layer: 8 cells from 11_water_000 (8 cols x 8 rows, 256x256 each)
+        int[] waterFrames = { 11, 18, 25, 32, 14, 21, 28, 35 };
+        float[] waterXOffsets = { -68f, 66f, -58f, 72f, -64f, 62f, -70f, 58f };
+
+        for (int i = 0; i < waterFrames.Length; i++)
+        {
+            int frame = waterFrames[i];
+            int col = frame % 8;
+            int row = frame / 8;
+            int cellW = waterImg.W / 8; // 256
+            int cellH = waterImg.H / 8; // 256
+
+            float cy = (i + 0.25f) * (Height / (float)waterFrames.Length);
+            float cx = Width * 0.5f + waterXOffsets[i];
+            bool flipX = (i % 2) == 0;
+
+            StampCellPeriodic(
+                waterImg, col * cellW, row * cellH, cellW, cellH,
+                cx, cy, 240f, 260f, flipX,
+                weight: 0.92f, featherTopBottom: 0.12f,
+                accR, accG, accB, accA);
+        }
+
+        // 3. Finalize RGBA8 with crisp liquid silhouette & 6px horizontal border safety fade
+        byte[] rgba = new byte[Width * Height * 4];
         for (int y = 0; y < Height; y++)
         {
-            float v = y / (float)Height; // [0, 1) strictly periodic in y
-
-            // Organic meandering centerline and breathing ribbon width (strictly periodic in v)
-            float centerU = 0.50f
-                + 0.032f * MathF.Sin(2f * MathF.PI * 1f * v + 0.4f)
-                + 0.018f * MathF.Sin(2f * MathF.PI * 2f * v - 1.1f)
-                + 0.010f * MathF.Cos(2f * MathF.PI * 3f * v + 0.7f);
-
-            float halfWidth = 0.39f
-                + 0.042f * MathF.Sin(2f * MathF.PI * 2f * v + 0.9f)
-                + 0.024f * MathF.Cos(2f * MathF.PI * 3f * v - 0.5f)
-                + 0.014f * MathF.Sin(2f * MathF.PI * 5f * v + 2.1f);
-
             for (int x = 0; x < Width; x++)
             {
-                float u = x / (float)(Width - 1); // [0, 1] across ribbon width
+                int idx = y * Width + x;
+                float u = x / (float)(Width - 1);
+                float borderFade = SmoothStep(0.0f, 0.015f, u) * SmoothStep(1.0f, 0.985f, u);
 
-                // 2-stage periodic domain warp (stretched vertically for flowing current)
-                float warp1U = PeriodicFbm(u, v, 4, 2, 4, seed: 101) * 0.14f;
-                float warp1V = PeriodicFbm(u + 0.37f, v, 4, 2, 4, seed: 202) * 0.10f;
+                float a = Clamp01(accA[idx]) * borderFade;
+                // Keep Capcom's crisp liquid cutouts (avoid hazy low-alpha fog)
+                a = Clamp01(a * SmoothStep(0.03f, 0.14f, a));
 
-                float wu = u + warp1U;
-                float wv = Wrap01(v + warp1V);
-
-                float warp2U = PeriodicFbm(wu, wv, 7, 4, 4, seed: 303) * 0.08f;
-                float warp2V = PeriodicFbm(wu + 0.19f, wv, 7, 4, 4, seed: 404) * 0.06f;
-
-                float fu = wu + warp2U;
-                float fv = Wrap01(wv + warp2V);
-
-                // --- Alpha (A): Unbroken vertical stream with organic wavy/splashing outer edges ---
-                float distFromCenter = MathF.Abs(u - centerU);
-                // Periodic edge perturbation so left/right edges ripple organically
-                float edgeWave = PeriodicFbm(u * 1.4f + warp1U * 0.6f, v, 6, 6, 4, seed: 505) * 0.11f;
-                float edgeWisps = PeriodicRidged(u * 1.8f + warp1U, v, 8, 8, 3, seed: 606);
-                float effectiveDist = distFromCenter - edgeWave - edgeWisps * 0.045f;
-
-                // Soft feathered outer edge, solid unbroken core
-                float coreAlpha = 1f - SmoothStep(halfWidth * 0.55f, halfWidth + 0.07f, effectiveDist);
-                // Keep central spine guaranteed unbroken (never drops below 0.86 near center)
-                float spineBoost = 1f - SmoothStep(0.04f, 0.18f, distFromCenter);
-                float alpha = MathF.Max(coreAlpha, spineBoost * 0.90f);
-
-                // Strictly zero at horizontal UV borders (u=0, u=1) to prevent clamp streaking
-                float borderFade = SmoothStep(0.0f, 0.045f, u) * SmoothStep(1.0f, 0.955f, u);
-                alpha = Clamp01(alpha * borderFade);
-
-                // --- Green (G): Deep-Blue / Ocean Wave Body ---
-                float swell = PeriodicFbm(fu, fv, 5, 3, 5, seed: 707);
-                float currentBands = 0.5f + 0.5f * MathF.Sin((fu * 14f + swell * 4.5f) * MathF.PI);
-                float bodyNoise = 0.55f * (0.5f + 0.5f * swell) + 0.45f * currentBands;
-                // Modulate slightly by core mask so outer wisps fade naturally
-                float gVal = Clamp01((0.28f + 0.68f * bodyNoise) * (0.35f + 0.65f * alpha));
-
-                // --- Red (R): Crisp Whitewater Foam Crests & Spray Filaments (not flat white!) ---
-                float ridgeMain = PeriodicRidged(fu, fv, 7, 5, 4, seed: 808);
-                float ridgeFine = PeriodicRidged(fu + 0.13f, fv, 14, 9, 3, seed: 909);
-                float foamRaw = 0.62f * MathF.Pow(ridgeMain, 4.2f) + 0.38f * MathF.Pow(ridgeFine, 4.8f);
-
-                // Subtle breaking foam filaments near outer wave shoulders (keep crisp & filamentous, not blotchy)
-                float shoulder = SmoothStep(halfWidth * 0.45f, halfWidth * 0.88f, distFromCenter)
-                               * (1f - SmoothStep(halfWidth * 0.88f, halfWidth + 0.06f, distFromCenter));
-                float foam = Clamp01((foamRaw * 1.15f + shoulder * MathF.Pow(ridgeFine, 3.6f) * 0.36f) - 0.14f);
-                foam = MathF.Pow(foam, 1.25f) * SmoothStep(0.06f, 0.38f, alpha);
-
-                // --- Blue (B): Soft Density / Depth Modulation ---
-                float depthNoise = 0.5f + 0.5f * PeriodicFbm(wu, wv, 3, 2, 3, seed: 1010);
-                float bVal = Clamp01((0.22f + 0.68f * depthNoise) * (0.4f + 0.6f * spineBoost + 0.3f * alpha));
-
-                int idx = (y * Width + x) * 4;
-                rgba[idx + 0] = ToByte(foam);
-                rgba[idx + 1] = ToByte(gVal);
-                rgba[idx + 2] = ToByte(bVal);
-                rgba[idx + 3] = ToByte(alpha);
+                int p = idx * 4;
+                rgba[p + 0] = ToByte(Clamp01(accR[idx]));
+                rgba[p + 1] = ToByte(Clamp01(accG[idx]));
+                rgba[p + 2] = ToByte(Clamp01(accB[idx]));
+                rgba[p + 3] = ToByte(a);
             }
         }
 
         return rgba;
+    }
+
+    private static void StampCellPeriodic(
+        RgbaImage src, int srcX, int srcY, int cellW, int cellH,
+        float dstCx, float dstCy, float dstW, float dstH, bool flipX,
+        float weight, float featherTopBottom,
+        float[] accR, float[] accG, float[] accB, float[] accA)
+    {
+        int xStart = Math.Max(0, (int)MathF.Floor(dstCx - dstW * 0.5f));
+        int xEnd   = Math.Min(Width - 1, (int)MathF.Ceiling(dstCx + dstW * 0.5f));
+        int yStart = (int)MathF.Floor(dstCy - dstH * 0.5f);
+        int yEnd   = (int)MathF.Ceiling(dstCy + dstH * 0.5f);
+
+        for (int dy = yStart; dy <= yEnd; dy++)
+        {
+            float v = (dy - (dstCy - dstH * 0.5f)) / dstH;
+            if (v < 0f || v > 1f) continue;
+
+            float vFeather = SmoothStep(0f, featherTopBottom, v) * SmoothStep(1f, 1f - featherTopBottom, v);
+            int wrappedY = Mod(dy, Height);
+
+            for (int dx = xStart; dx <= xEnd; dx++)
+            {
+                float u = (dx - (dstCx - dstW * 0.5f)) / dstW;
+                if (u < 0f || u > 1f) continue;
+
+                float uFeather = SmoothStep(0f, 0.06f, u) * SmoothStep(1f, 0.94f, u);
+                float sampleU = flipX ? (1f - u) : u;
+
+                float sx = srcX + sampleU * (cellW - 1);
+                float sy = srcY + v * (cellH - 1);
+
+                SampleBilinear(src, sx, sy, out float sr, out float sg, out float sb, out float sa);
+
+                float effA = sa * vFeather * uFeather * weight;
+                if (effA <= 0.002f) continue;
+
+                int idx = wrappedY * Width + dx;
+                float prevA = accA[idx];
+                if (effA > prevA)
+                {
+                    float blend = effA / (effA + prevA * 0.55f + 1e-5f);
+                    accR[idx] = MathF.Max(accR[idx], sr) * 0.5f + Lerp(accR[idx], sr, blend) * 0.5f;
+                    accG[idx] = Lerp(accG[idx], sg, blend);
+                    accB[idx] = Lerp(accB[idx], sb, blend);
+                    accA[idx] = MathF.Max(prevA, effA);
+                }
+                else
+                {
+                    float blend = effA / (prevA + effA + 1e-5f) * 0.45f;
+                    accR[idx] = MathF.Max(accR[idx], sr * effA);
+                    accG[idx] = Lerp(accG[idx], sg, blend);
+                    accB[idx] = Lerp(accB[idx], sb, blend);
+                }
+            }
+        }
+    }
+
+    private static void SampleBilinear(RgbaImage img, float fx, float fy, out float r, out float g, out float b, out float a)
+    {
+        int x0 = Math.Clamp((int)MathF.Floor(fx), 0, img.W - 1);
+        int y0 = Math.Clamp((int)MathF.Floor(fy), 0, img.H - 1);
+        int x1 = Math.Min(x0 + 1, img.W - 1);
+        int y1 = Math.Min(y0 + 1, img.H - 1);
+        float tx = fx - x0;
+        float ty = fy - y0;
+
+        int i00 = (y0 * img.W + x0) * 4;
+        int i10 = (y0 * img.W + x1) * 4;
+        int i01 = (y1 * img.W + x0) * 4;
+        int i11 = (y1 * img.W + x1) * 4;
+
+        r = Bilerp(img.Pixels[i00 + 0], img.Pixels[i10 + 0], img.Pixels[i01 + 0], img.Pixels[i11 + 0], tx, ty) / 255f;
+        g = Bilerp(img.Pixels[i00 + 1], img.Pixels[i10 + 1], img.Pixels[i01 + 1], img.Pixels[i11 + 1], tx, ty) / 255f;
+        b = Bilerp(img.Pixels[i00 + 2], img.Pixels[i10 + 2], img.Pixels[i01 + 2], img.Pixels[i11 + 2], tx, ty) / 255f;
+        a = Bilerp(img.Pixels[i00 + 3], img.Pixels[i10 + 3], img.Pixels[i01 + 3], img.Pixels[i11 + 3], tx, ty) / 255f;
+    }
+
+    private static unsafe RgbaImage DecodeStreamingTexToRgba(string texPath)
+    {
+        if (!File.Exists(texPath))
+            throw new FileNotFoundException($"Streaming reference texture not found: {texPath}");
+
+        using var fh = new FileHandler(texPath);
+        var tex = new TexFile(fh);
+        if (!tex.Read())
+            throw new InvalidOperationException($"Failed to read TEX: {texPath}");
+
+        tex.DecompressGDeflate((int level, Memory<byte> compressedBytes, Memory<byte> uncompressedBytes) =>
+        {
+            return GDeflate.Decompress(compressedBytes, uncompressedBytes);
+        });
+
+        using var ddsMem = new MemoryStream();
+        using var ddsFh = new FileHandler(ddsMem);
+        var dds = tex.ConvertToDDS(ddsFh, 0, 0, 1);
+        dds.WriteTo(ddsFh, false);
+        byte[] ddsBytes = ddsMem.ToArray();
+
+        ScratchImage compressed = DirectXTex.CreateScratchImage();
+        TexMetadata meta = default;
+        fixed (byte* ptr = ddsBytes)
+        {
+            var hr = DirectXTex.LoadFromDDSMemory(ptr, (nuint)ddsBytes.Length, DDSFlags.None, ref meta, ref compressed);
+            if (hr.IsFailure)
+                throw new InvalidOperationException($"LoadFromDDSMemory failed for {texPath}: {hr}");
+        }
+
+        ScratchImage decompressed = DirectXTex.CreateScratchImage();
+        // DXGI_FORMAT_R8G8B8A8_UNORM = 28
+        var hr2 = DirectXTex.Decompress(compressed.GetImage(0, 0, 0), 28, ref decompressed);
+        compressed.Release();
+        if (hr2.IsFailure)
+            throw new InvalidOperationException($"DirectXTex.Decompress failed for {texPath}: {hr2}");
+
+        var img = decompressed.GetImage(0, 0, 0);
+        int w = (int)img->Width;
+        int h = (int)img->Height;
+        int rowPitch = (int)img->RowPitch;
+        byte* src = img->Pixels;
+
+        byte[] pixels = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+        {
+            fixed (byte* dst = &pixels[y * w * 4])
+            {
+                Buffer.MemoryCopy(src + y * rowPitch, dst, w * 4, w * 4);
+            }
+        }
+        decompressed.Release();
+
+        Console.WriteLine($"  Decoded reference TEX: {Path.GetFileName(texPath)} ({w}x{h})");
+        return new RgbaImage(w, h, pixels);
     }
 
     private static void ExportRgbaPng(byte[] rgba, string path)
@@ -129,7 +283,6 @@ internal static class WaterTextureGenerator
 
     private static void ExportChannelsPng(byte[] rgba, string path)
     {
-        // 4 panels side-by-side: R (Foam) | G (Wave Body) | B (Depth) | A (Alpha)
         using var img = new Image<Rgba32>(Width * 4, Height);
         for (int y = 0; y < Height; y++)
         {
@@ -145,7 +298,6 @@ internal static class WaterTextureGenerator
                 img[x + Width * 2, y] = new Rgba32(b, b, b, 255);
                 img[x + Width * 3, y] = new Rgba32(a, a, a, 255);
             }
-            // 1px cyan divider lines between panels
             if (y % 2 == 0)
             {
                 img[Width * 1 - 1, y] = new Rgba32(0, 200, 255, 255);
@@ -159,9 +311,6 @@ internal static class WaterTextureGenerator
 
     private static void ExportSeamCheck3xPng(byte[] rgba, string path)
     {
-        // Half-scale (256x512) tiled 3x vertically -> 512x1536
-        // Left (256x1536): Raw RGBA over dark background
-        // Right (256x1536): Simulated Demon-Slayer Water-Breathing shader (Cobalt #0044FF * G + Foam #E6FAFF * R)
         int hw = Width / 2;
         int hh = Height / 2;
         using var img = new Image<Rgba32>(hw * 2, hh * 3);
@@ -181,7 +330,6 @@ internal static class WaterTextureGenerator
                     float b = rgba[i + 2] / 255f;
                     float a = rgba[i + 3] / 255f;
 
-                    // Left: Raw RGBA composited on dark #0A101A
                     float bgR = 10f / 255f, bgG = 16f / 255f, bgB = 26f / 255f;
                     img[x, dy] = new Rgba32(
                         ToByte(bgR * (1f - a) + r * a),
@@ -189,16 +337,15 @@ internal static class WaterTextureGenerator
                         ToByte(bgB * (1f - a) + b * a),
                         255);
 
-                    // Right: Simulated MHWilds shader: Cobalt (#0044FF) * G * 1.15 + Foam (#E6FAFF) * R * 1.25
-                    float simR = Clamp01(bgR + a * (0.00f * g + 0.90f * r * 1.25f));
-                    float simG = Clamp01(bgG + a * (0.27f * g * 1.25f + 0.98f * r * 1.25f));
-                    float simB = Clamp01(bgB + a * (1.00f * g * 1.25f + 1.00f * r * 1.25f));
+                    // Simulated MHWilds shader: OceanDeepBlue (#0048E8) * G + OceanFoamWhite (#E0F8FF) * R
+                    float simR = Clamp01(bgR + a * (0.00f * g + 0.88f * r * 1.15f));
+                    float simG = Clamp01(bgG + a * (0.28f * g * 1.25f + 0.97f * r * 1.15f));
+                    float simB = Clamp01(bgB + a * (0.91f * g * 1.25f + 1.00f * r * 1.15f));
                     img[hw + x, dy] = new Rgba32(ToByte(simR), ToByte(simG), ToByte(simB), 255);
                 }
             }
         }
 
-        // Tiny 6px seam markers ONLY at the very outer 6 pixels on the left/right edges at y=hh and y=2*hh
         for (int marker = 0; marker < 6; marker++)
         {
             img[marker, hh] = new Rgba32(255, 220, 0, 255);
@@ -211,77 +358,11 @@ internal static class WaterTextureGenerator
         Console.WriteLine($"  Exported 3x Seam-Check PNG: {path}");
     }
 
-    // --- Periodic 2D Gradient Noise (exact mathematical wrap in Y over periodY) ---
-    private static float PeriodicFbm(float u, float v, int baseFreqU, int baseFreqV, int octaves, int seed)
+    private static float Bilerp(byte c00, byte c10, byte c01, byte c11, float tx, float ty)
     {
-        float sum = 0f;
-        float amp = 0.5f;
-        float norm = 0f;
-        int fu = baseFreqU;
-        int fv = baseFreqV;
-        for (int o = 0; o < octaves; o++)
-        {
-            sum += amp * PeriodicGradientNoise(u * fu, v * fv, fu * 4, fv, seed + o * 37);
-            norm += amp;
-            amp *= 0.5f;
-            fu *= 2;
-            fv *= 2;
-        }
-        return sum / norm;
-    }
-
-    private static float PeriodicRidged(float u, float v, int baseFreqU, int baseFreqV, int octaves, int seed)
-    {
-        float sum = 0f;
-        float amp = 0.5f;
-        float norm = 0f;
-        int fu = baseFreqU;
-        int fv = baseFreqV;
-        for (int o = 0; o < octaves; o++)
-        {
-            float n = PeriodicGradientNoise(u * fu, v * fv, fu * 4, fv, seed + o * 53);
-            float ridge = 1f - MathF.Abs(n);
-            sum += amp * ridge * ridge;
-            norm += amp;
-            amp *= 0.5f;
-            fu *= 2;
-            fv *= 2;
-        }
-        return sum / norm;
-    }
-
-    private static float PeriodicGradientNoise(float x, float y, int periodX, int periodY, int seed)
-    {
-        int x0 = (int)MathF.Floor(x);
-        int y0 = (int)MathF.Floor(y);
-        float fx = x - x0;
-        float fy = y - y0;
-
-        int ix0 = Mod(x0, periodX);
-        int ix1 = Mod(x0 + 1, periodX);
-        int iy0 = Mod(y0, periodY);
-        int iy1 = Mod(y0 + 1, periodY);
-
-        float u = Fade(fx);
-        float v = Fade(fy);
-
-        float n00 = GradDot(ix0, iy0, fx, fy, seed);
-        float n10 = GradDot(ix1, iy0, fx - 1f, fy, seed);
-        float n01 = GradDot(ix0, iy1, fx, fy - 1f, seed);
-        float n11 = GradDot(ix1, iy1, fx - 1f, fy - 1f, seed);
-
-        float nx0 = Lerp(n00, n10, u);
-        float nx1 = Lerp(n01, n11, u);
-        return Lerp(nx0, nx1, v) * 1.41421356f;
-    }
-
-    private static float GradDot(int ix, int iy, float dx, float dy, int seed)
-    {
-        uint h = (uint)(ix * 374761393 + iy * 668265263 + seed * 1442695041);
-        h = (h ^ (h >> 13)) * 1274126177u;
-        h ^= h >> 16;
-        float angle = (h & 0xFFFF) * (2f * MathF.PI / 65536f);
-        return MathF.Cos(angle) * dx + MathF.Sin(angle) * dy;
+        float top = c00 + (c10 - c00) * tx;
+        float bot = c01 + (c11 - c01) * tx;
+        return top + (bot - top) * ty;
     }
 
     private static int Mod(int a, int m)
@@ -290,8 +371,6 @@ internal static class WaterTextureGenerator
         return r < 0 ? r + m : r;
     }
 
-    private static float Wrap01(float v) => v - MathF.Floor(v);
-    private static float Fade(float t) => t * t * t * (t * (t * 6f - 15f) + 10f);
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
     private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
     private static float SmoothStep(float e0, float e1, float x)
