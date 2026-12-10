@@ -141,7 +141,9 @@ internal static class TexUvsBuilder
             path = CustomTextureRelPath,
         });
         var seq = new SequenceBlock();
-        const int patternCount = WaterTextureGenerator.StripCount; // 8
+        int patternCount = WaterTextureGenerator.StripCount; // 1 (full V=0..1 seamless macro-strand strip)
+        if (patternCount != 1)
+            failures.Add($"11_wb_water_000.uvs.8: Expected single seamless pattern (StripCount==1), got {patternCount}.");
         for (int k = 0; k < patternCount; k++)
         {
             float left = k / (float)patternCount;
