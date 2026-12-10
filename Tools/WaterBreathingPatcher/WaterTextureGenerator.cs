@@ -9,14 +9,11 @@ using SixLabors.ImageSharp.PixelFormats;
 namespace WaterBreathingPatcher;
 
 /// <summary>
-/// Synthesizes a single 512x1024, 100% vertically seamless (V = 0..1) macro-strand water ribbon texture
-/// directly from the 4 column-0 cells (0, 16, 32, 48) of Capcom's 11_loopwater_000_alba.tex.
-/// - Crops only the empty Alpha=0 top/bottom cell margins and bridges the 4 active liquid cores with a
-///   periodic C1 raised-cosine crossfade.
-/// - Uses ring-free Mitchell-Netravali bicubic sampling + anisotropic longitudinal (Y-flow) deblocking
-///   so 64x128 BC-block artifacts become silky, elongated water strands & droplets.
-/// - Sculpts Alpha topography from the volumetric B-channel water lobes so EFX AlphaCorrection (Flags=3)
-///   erodes progressively from full wave -> elongated water threads -> coherent liquid droplets.
+/// Synthesizes a 512x1024, 100% vertically seamless (V = 0..1) water ribbon texture by keeping
+/// main's 4 original 11_loopwater_000_alba column-0 plumes (cells 0, 16, 32, 48) at their exact
+/// unstretched 1:1 native proportions (512x256 each) and filling ONLY the 4 empty gaps between them
+/// with 4 matching unstretched 11_loopwater bridge plumes (cells 8, 24, 40, 56) shifted by half a cell
+/// (+128px, wrapping y mod 1024). Preserves 100% of native 11_loopwater R/G/B/A channels and style.
 /// </summary>
 internal static class WaterTextureGenerator
 {
@@ -28,13 +25,14 @@ internal static class WaterTextureGenerator
     private const string LoopWaterStreamingTex =
         @"E:\Modding\WaterBreathingLS\Original_Extracts\natives\stm\streaming\art\vfx\texture\common\sequence\11_loopwater_000_alba.tex.241106027";
 
-    // 4 dense, continuous column plumes from 11_loopwater_000_alba (replaces hole-ridden Cell 0 with Cell 11)
-    private static readonly int[] MacroCells = { 11, 24, 33, 48 };
-    private static readonly float[] CellCentroidsX = { 29.2f, 28.2f, 30.2f, 34.5f };
+    // Layer 1: Exact 4 column-0 plumes from main (centered at y = 128, 384, 640, 896 — 1:1 unstretched 512x256)
+    private static readonly int[] BaseCells = { 0, 16, 32, 48 };
+    private static readonly float[] BaseCentroidsX = { 31.4f, 28.6f, 29.9f, 34.5f };
 
-    // Active vertical liquid window inside each 64x128 cell (removes the dead Alpha=0 gaps between rows)
-    private const float CoreVMin = 0.185f;
-    private const float CoreVMax = 0.825f;
+    // Layer 2: 4 matching 11_loopwater bridge plumes in the exact same style, centered directly on the 4 gaps
+    // (y = 0, 256, 512, 768 — 1:1 unstretched 512x256, wrapping periodically mod 1024)
+    private static readonly int[] BridgeCells = { 8, 24, 40, 56 };
+    private static readonly float[] BridgeCentroidsX = { 29.8f, 28.2f, 33.3f, 33.8f };
 
     private readonly struct RgbaImage
     {
@@ -69,302 +67,119 @@ internal static class WaterTextureGenerator
         int cellW = loopImg.W / 16; // 64
         int cellH = loopImg.H / 4;  // 128
 
-        int n = Width * Height;
-        float[] rawR = new float[n];
-        float[] rawG = new float[n];
-        float[] rawB = new float[n];
-        float[] rawA = new float[n];
+        const int cellDstH = 256; // Exact 1:1 native height per cell (4 cells = 1024, ZERO stretching!)
+        const float targetCx = 31.5f;
 
-        int segCount = MacroCells.Length;            // 4 macro-plumes per V=0..1 arc (matches main 1:1)
-        float segSpacing = Height / (float)segCount; // 256 px center-to-center
-        float halfBlend = 48f;                       // 96 px smooth raised-cosine seam; 160 px pure single-layer
-        float halfSpan = segSpacing * 0.5f + halfBlend;
-        float fullSpan = halfSpan * 2f;
-
-        // Map 64px cell width across 420px centered in 512px (leaves 46px clean margin on each side)
-        const float dstPlumeWidth = 420f;
-        float dstCenterX = Width * 0.5f;
+        byte[] rgba = new byte[Width * Height * 4];
 
         for (int y = 0; y < Height; y++)
         {
+            // Layer 1 (Base): 4 original column-0 plumes at y in [0..256), [256..512), [512..768), [768..1024)
+            int baseIdx = y / cellDstH;
+            int baseLocalY = y % cellDstH;
+            float baseCellV = baseLocalY / (float)(cellDstH - 1);
+
+            // Layer 2 (Bridge): 4 matching plumes shifted by +128px (half-cell) directly onto the 4 gaps
+            int shiftedY = Mod(y + cellDstH / 2, Height);
+            int bridgeIdx = shiftedY / cellDstH;
+            int bridgeLocalY = shiftedY % cellDstH;
+            float bridgeCellV = bridgeLocalY / (float)(cellDstH - 1);
+
+            // Gentle horizontal alignment so bridge plumes connect smoothly into the base plumes above/below
+            float baseShiftX = (targetCx - BaseCentroidsX[baseIdx]) * 0.65f;
+            float bridgeShiftX = (targetCx - BridgeCentroidsX[bridgeIdx]) * 0.65f;
+
             for (int x = 0; x < Width; x++)
             {
-                float borderFade = SmoothStep(0f, 10f, x) * SmoothStep(Width - 1f, Width - 11f, x);
+                float borderFade = SmoothStep(0f, 6f, x) * SmoothStep(Width - 1f, Width - 7f, x);
                 if (borderFade <= 1e-4f)
                     continue;
 
-                float sumWA2 = 0f;
-                float sumWAR = 0f;
-                float sumWAG = 0f;
-                float sumWAB = 0f;
-                float sumWA  = 0f;
+                float baseU = (x / (float)(Width - 1)) * (cellW - 1) - baseShiftX;
+                float bridgeU = (x / (float)(Width - 1)) * (cellW - 1) - bridgeShiftX;
 
-                for (int s = 0; s < segCount; s++)
-                {
-                    float centerY = (s + 0.5f) * segSpacing;
-                    float dy = SignedPeriodicDelta(y, centerY, Height);
-                    float ady = MathF.Abs(dy);
-                    if (ady >= halfSpan)
-                        continue;
+                // Sample Base plume (exact native 1:1 cell)
+                SampleCellBilinear(
+                    loopImg, BaseCells[baseIdx], cellW, cellH,
+                    baseU, baseCellV * (cellH - 1),
+                    out float r1, out float g1, out float b1, out float a1);
 
-                    float w;
-                    float innerFlat = segSpacing * 0.5f - halfBlend;
-                    if (ady <= innerFlat)
-                    {
-                        w = 1f;
-                    }
-                    else
-                    {
-                        float t = (ady - innerFlat) / (2f * halfBlend);
-                        w = 0.5f * (1f + MathF.Cos(MathF.PI * t));
-                    }
+                // Sample Bridge plume (exact native 1:1 cell, half-phase shifted into the gap; flip X on odd bridges for natural variety)
+                float sampleBridgeU = (bridgeIdx % 2 == 1) ? ((cellW - 1) - bridgeU) : bridgeU;
+                SampleCellBilinear(
+                    loopImg, BridgeCells[bridgeIdx], cellW, cellH,
+                    sampleBridgeU, bridgeCellV * (cellH - 1),
+                    out float r2, out float g2, out float b2, out float a2);
 
-                    if (w <= 1e-5f)
-                        continue;
-
-                    float segV = (dy + halfSpan) / fullSpan;
-                    float cellV = Lerp(CoreVMin, CoreVMax, segV);
-
-                    float normU = (x - dstCenterX) / dstPlumeWidth;
-                    float localX = CellCentroidsX[s] + normU * (cellW - 1);
-                    if (localX < 0f || localX > cellW - 1f)
-                        continue;
-
-                    float localY = cellV * (cellH - 1);
-
-                    int cellIdx = MacroCells[s];
-                    int cellOriginX = (cellIdx % 16) * cellW;
-                    int cellOriginY = (cellIdx / 16) * cellH;
-
-                    SampleMitchellInCell(
-                        loopImg, cellOriginX, cellOriginY, cellW, cellH,
-                        localX, localY,
-                        out float sr, out float sg, out float sb, out float sa);
-
-                    if (sa <= 1e-4f)
-                        continue;
-
-                    // Suppress BC-compression false red/magenta artifacts in dark water regions:
-                    // true foam glints in 11_loopwater always ride on high G/B ridges.
-                    float cleanR = sr * SmoothStep(0.18f, 0.55f, MathF.Max(sg, sb * 0.75f));
-
-                    float wa = w * sa;
-                    sumWA  += wa;
-                    sumWAR += wa * cleanR;
-                    sumWAG += wa * sg;
-                    sumWAB += wa * sb;
-                    sumWA2 += w * sa * sa;
-                }
-
-                if (sumWA2 <= 1e-6f || sumWA <= 1e-6f)
+                if (a1 <= 1e-4f && a2 <= 1e-4f)
                     continue;
 
-                int idx = y * Width + x;
-                float invWA = 1f / sumWA;
-                rawR[idx] = Clamp01(sumWAR * invWA);
-                rawG[idx] = Clamp01(sumWAG * invWA);
-                rawB[idx] = Clamp01(sumWAB * invWA);
-                rawA[idx] = Clamp01(MathF.Sqrt(sumWA2) * borderFade);
-            }
-        }
+                // Clean alpha-priority composite:
+                // - In the middle of each Base plume, a2 ~= 0 -> 100% pure untouched Base plume!
+                // - In the 4 gaps of main, a1 ~= 0 -> 100% pure untouched Bridge plume!
+                // - In the short ~40px interlock zones where tendrils meet, smooth weighted blend preserves
+                //   native R/G/B contrast & crisp silhouette without double-brightening or darkening.
+                float aFinal = Clamp01(MathF.Max(a1, a2) * borderFade);
 
-        // Anisotropic longitudinal (Y-flow) deblocking removes 4x4 BC squares and stretches water lobes
-        // into sleek, continuous longitudinal currents along the slash direction V.
-        float[] smoothR = AnisotropicBlurPeriodicY(rawR, radiusX: 2, radiusY: 8);
-        float[] smoothG = AnisotropicBlurPeriodicY(rawG, radiusX: 2, radiusY: 10);
-        float[] smoothB = AnisotropicBlurPeriodicY(rawB, radiusX: 4, radiusY: 16);
-        float[] smoothA = AnisotropicBlurPeriodicY(rawA, radiusX: 3, radiusY: 8);
+                // Higher exponent (a^2) lets the stronger plume dominate cleanly while keeping transitions smooth
+                float w1 = a1 * a1;
+                float w2 = a2 * a2;
+                float invW = 1f / (w1 + w2 + 1e-6f);
+                w1 *= invW;
+                w2 *= invW;
 
-        // Long 8:1 directional flow-strand field along Y (V) drives AlphaCorrection (Flags=3) erosion:
-        // instead of breaking into round chaotic crumbs, the ribbon splits into 2-4 sleek parallel
-        // water threads ("Wasserfäden") and elongated teardrops curving along the slash!
-        float[] strandB = AnisotropicBlurPeriodicY(rawB, radiusX: 3, radiusY: 26);
-        float[] strandG = AnisotropicBlurPeriodicY(rawG, radiusX: 2, radiusY: 24);
+                float rFinal = Clamp01(r1 * w1 + r2 * w2);
+                float gFinal = Clamp01(g1 * w1 + g2 * w2);
+                float bFinal = Clamp01(b1 * w1 + b2 * w2);
 
-        byte[] rgba = new byte[n * 4];
-        for (int y = 0; y < Height; y++)
-        {
-            for (int x = 0; x < Width; x++)
-            {
-                int idx = y * Width + x;
-                float borderFade = SmoothStep(0f, 10f, x) * SmoothStep(Width - 1f, Width - 11f, x);
-                float aMask = Clamp01(smoothA[idx] * borderFade);
-                if (aMask <= 0.004f)
-                    continue;
-
-                float rFinal = Clamp01(Lerp(smoothR[idx], rawR[idx], 0.25f));
-                float gFinal = Clamp01(Lerp(smoothG[idx], rawG[idx], 0.25f));
-                float bFinal = Clamp01(smoothB[idx]);
-
-                // Longitudinal strand elevation:
-                // - Active swing (LowPass=1.15): interior stays 0.72..1.00 -> solid, smooth HDR white-cyan core
-                //   with zero sand bleed-through and zero matte sponge-holes!
-                // - Mid-fade (Flags=3): 0.72..0.82 valleys between long strands erode open -> parallel water threads!
-                // - Late fade: 0.88..1.00 strand crests pinch off into sleek elongated liquid droplets.
-                float strandField = Clamp01(SmoothStep(0.28f, 0.88f, strandB[idx]) * 0.65f
-                                          + SmoothStep(0.06f, 0.42f, strandG[idx]) * 0.35f);
-                float aSculpted = aMask * Lerp(0.68f, 1.00f, strandField);
-                aSculpted *= SmoothStep(0.02f, 0.12f, aMask);
-
-                int p = idx * 4;
+                int p = (y * Width + x) * 4;
                 rgba[p + 0] = ToByte(rFinal);
                 rgba[p + 1] = ToByte(gFinal);
                 rgba[p + 2] = ToByte(bFinal);
-                rgba[p + 3] = ToByte(Clamp01(aSculpted));
+                rgba[p + 3] = ToByte(aFinal);
             }
         }
 
         return rgba;
     }
 
-    private static float[] AnisotropicBlurPeriodicY(float[] src, int radiusX, int radiusY)
-    {
-        float[] tmp = new float[Width * Height];
-        float[] dst = new float[Width * Height];
-
-        float sigmaX = MathF.Max(0.8f, radiusX * 0.52f);
-        float[] kx = BuildGaussianKernel(radiusX, sigmaX);
-
-        for (int y = 0; y < Height; y++)
-        {
-            int row = y * Width;
-            for (int x = 0; x < Width; x++)
-            {
-                float acc = 0f;
-                for (int d = -radiusX; d <= radiusX; d++)
-                {
-                    int sx = Math.Clamp(x + d, 0, Width - 1);
-                    acc += src[row + sx] * kx[d + radiusX];
-                }
-                tmp[row + x] = acc;
-            }
-        }
-
-        float sigmaY = MathF.Max(1.0f, radiusY * 0.52f);
-        float[] ky = BuildGaussianKernel(radiusY, sigmaY);
-
-        for (int y = 0; y < Height; y++)
-        {
-            for (int x = 0; x < Width; x++)
-            {
-                float acc = 0f;
-                for (int d = -radiusY; d <= radiusY; d++)
-                {
-                    int sy = Mod(y + d, Height);
-                    acc += tmp[sy * Width + x] * ky[d + radiusY];
-                }
-                dst[y * Width + x] = acc;
-            }
-        }
-
-        return dst;
-    }
-
-    private static float[] BuildGaussianKernel(int radius, float sigma)
-    {
-        int len = radius * 2 + 1;
-        float[] k = new float[len];
-        float sum = 0f;
-        float inv2s2 = 1f / (2f * sigma * sigma);
-        for (int i = -radius; i <= radius; i++)
-        {
-            float w = MathF.Exp(-(i * i) * inv2s2);
-            k[i + radius] = w;
-            sum += w;
-        }
-        for (int i = 0; i < len; i++)
-            k[i] /= sum;
-        return k;
-    }
-
-    private static float SignedPeriodicDelta(float y, float center, float period)
-    {
-        float d = y - center;
-        float half = period * 0.5f;
-        while (d > half) d -= period;
-        while (d < -half) d += period;
-        return d;
-    }
-
-    /// <summary>
-    /// Mitchell-Netravali (B=1/3, C=1/3) bicubic sampling clamped to cell bounds: sharp but zero cubic ringing.
-    /// </summary>
-    private static void SampleMitchellInCell(
-        RgbaImage img, int ox, int oy, int cw, int ch,
+    private static void SampleCellBilinear(
+        RgbaImage img, int cellIndex, int cellW, int cellH,
         float lx, float ly,
         out float r, out float g, out float b, out float a)
     {
-        int x1 = (int)MathF.Floor(lx);
-        int y1 = (int)MathF.Floor(ly);
-        float tx = lx - x1;
-        float ty = ly - y1;
-
-        Span<int> xs = stackalloc int[4]
+        if (lx < 0f || lx > cellW - 1f || ly < 0f || ly > cellH - 1f)
         {
-            ox + Math.Clamp(x1 - 1, 0, cw - 1),
-            ox + Math.Clamp(x1 + 0, 0, cw - 1),
-            ox + Math.Clamp(x1 + 1, 0, cw - 1),
-            ox + Math.Clamp(x1 + 2, 0, cw - 1),
-        };
-        Span<int> ys = stackalloc int[4]
-        {
-            oy + Math.Clamp(y1 - 1, 0, ch - 1),
-            oy + Math.Clamp(y1 + 0, 0, ch - 1),
-            oy + Math.Clamp(y1 + 1, 0, ch - 1),
-            oy + Math.Clamp(y1 + 2, 0, ch - 1),
-        };
-
-        Span<float> wx = stackalloc float[4];
-        Span<float> wy = stackalloc float[4];
-        MitchellWeights(tx, wx);
-        MitchellWeights(ty, wy);
-
-        float sr = 0f, sg = 0f, sb = 0f, sa = 0f;
-        for (int j = 0; j < 4; j++)
-        {
-            int rowOffset = ys[j] * img.W;
-            float wj = wy[j];
-            for (int i = 0; i < 4; i++)
-            {
-                float w = wj * wx[i];
-                int idx = (rowOffset + xs[i]) * 4;
-                sr += w * img.Pixels[idx + 0];
-                sg += w * img.Pixels[idx + 1];
-                sb += w * img.Pixels[idx + 2];
-                sa += w * img.Pixels[idx + 3];
-            }
+            r = g = b = a = 0f;
+            return;
         }
 
-        r = Clamp01(sr / 255f);
-        g = Clamp01(sg / 255f);
-        b = Clamp01(sb / 255f);
-        a = Clamp01(sa / 255f);
+        int ox = (cellIndex % 16) * cellW;
+        int oy = (cellIndex / 16) * cellH;
+
+        int x0 = Math.Clamp((int)MathF.Floor(lx), 0, cellW - 1);
+        int y0 = Math.Clamp((int)MathF.Floor(ly), 0, cellH - 1);
+        int x1 = Math.Min(x0 + 1, cellW - 1);
+        int y1 = Math.Min(y0 + 1, cellH - 1);
+        float tx = lx - x0;
+        float ty = ly - y0;
+
+        int i00 = ((oy + y0) * img.W + (ox + x0)) * 4;
+        int i10 = ((oy + y0) * img.W + (ox + x1)) * 4;
+        int i01 = ((oy + y1) * img.W + (ox + x0)) * 4;
+        int i11 = ((oy + y1) * img.W + (ox + x1)) * 4;
+
+        r = Bilerp(img.Pixels[i00 + 0], img.Pixels[i10 + 0], img.Pixels[i01 + 0], img.Pixels[i11 + 0], tx, ty) / 255f;
+        g = Bilerp(img.Pixels[i00 + 1], img.Pixels[i10 + 1], img.Pixels[i01 + 1], img.Pixels[i11 + 1], tx, ty) / 255f;
+        b = Bilerp(img.Pixels[i00 + 2], img.Pixels[i10 + 2], img.Pixels[i01 + 2], img.Pixels[i11 + 2], tx, ty) / 255f;
+        a = Bilerp(img.Pixels[i00 + 3], img.Pixels[i10 + 3], img.Pixels[i01 + 3], img.Pixels[i11 + 3], tx, ty) / 255f;
     }
 
-    private static void MitchellWeights(float t, Span<float> w)
+    private static float Bilerp(byte c00, byte c10, byte c01, byte c11, float tx, float ty)
     {
-        w[0] = Mitchell1D(1f + t);
-        w[1] = Mitchell1D(t);
-        w[2] = Mitchell1D(1f - t);
-        w[3] = Mitchell1D(2f - t);
-        float sum = w[0] + w[1] + w[2] + w[3];
-        if (MathF.Abs(sum - 1f) > 1e-5f)
-        {
-            float inv = 1f / sum;
-            w[0] *= inv; w[1] *= inv; w[2] *= inv; w[3] *= inv;
-        }
-    }
-
-    private static float Mitchell1D(float x)
-    {
-        x = MathF.Abs(x);
-        float x2 = x * x;
-        float x3 = x2 * x;
-        if (x < 1f)
-            return (7f * x3 - 12f * x2 + 16f / 3f) / 6f;
-        if (x < 2f)
-            return (-7f / 3f * x3 + 12f * x2 - 20f * x + 32f / 3f) / 6f;
-        return 0f;
+        float top = c00 + (c10 - c00) * tx;
+        float bot = c01 + (c11 - c01) * tx;
+        return top + (bot - top) * ty;
     }
 
     private static unsafe RgbaImage DecodeStreamingTexToRgba(string texPath)
@@ -522,7 +337,7 @@ internal static class WaterTextureGenerator
     {
         int hw = Width / 2;
         int hh = Height / 2;
-        float[] cutoffs = { 0.00f, 0.72f, 0.88f, 0.99f }; // 0%, ~50%, ~70%, ~86% lifetime Flags=3 (LowPass=1.15) erosion
+        float[] cutoffs = { 0.00f, 0.72f, 0.88f, 0.99f };
         using var img = new Image<Rgba32>(hw * cutoffs.Length, hh);
 
         float bgR = 14f / 255f, bgG = 14f / 255f, bgB = 18f / 255f;
@@ -558,7 +373,6 @@ internal static class WaterTextureGenerator
         float bgR, float bgG, float bgB,
         out byte outR, out byte outG, out byte outB)
     {
-        // AlphaCorrection Flags=3 LowPass=1.15 soft threshold erosion
         float effA = Clamp01((a * 1.15f - erosionCutoff) / MathF.Max(0.14f, 1.15f - erosionCutoff));
         effA = effA * effA * (3f - 2f * effA);
 
@@ -584,7 +398,6 @@ internal static class WaterTextureGenerator
         return r < 0 ? r + m : r;
     }
 
-    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
     private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
     private static float SmoothStep(float e0, float e1, float x)
     {
