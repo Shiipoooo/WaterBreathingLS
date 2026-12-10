@@ -4,10 +4,30 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="REE-Lib">
       <HintPath>E:\Modding\REE-Content-Editor\REE-Lib.dll</HintPath>
     </Reference>
+    <Reference Include="Hexa.NET.DirectXTex">
+      <HintPath>E:\Modding\REE-Content-Editor\Hexa.NET.DirectXTex.dll</HintPath>
+    </Reference>
+    <Reference Include="HexaGen.Runtime">
+      <HintPath>E:\Modding\REE-Content-Editor\HexaGen.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="HexaGen.Runtime.COM">
+      <HintPath>E:\Modding\REE-Content-Editor\HexaGen.Runtime.COM.dll</HintPath>
+    </Reference>
+    <Reference Include="GDeflateNet">
+      <HintPath>E:\Modding\REE-Content-Editor\GDeflateNet.dll</HintPath>
+    </Reference>
+    <Reference Include="SixLabors.ImageSharp">
+      <HintPath>E:\Modding\REE-Content-Editor\SixLabors.ImageSharp.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="E:\Modding\REE-Content-Editor\DirectXTex.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="E:\Modding\REE-Content-Editor\libGDeflate.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
