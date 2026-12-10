@@ -40,7 +40,7 @@ internal static class WaterTextureGenerator
                 + 0.018f * MathF.Sin(2f * MathF.PI * 2f * v - 1.1f)
                 + 0.010f * MathF.Cos(2f * MathF.PI * 3f * v + 0.7f);
 
-            float halfWidth = 0.34f
+            float halfWidth = 0.39f
                 + 0.042f * MathF.Sin(2f * MathF.PI * 2f * v + 0.9f)
                 + 0.024f * MathF.Cos(2f * MathF.PI * 3f * v - 0.5f)
                 + 0.014f * MathF.Sin(2f * MathF.PI * 5f * v + 2.1f);
@@ -94,7 +94,7 @@ internal static class WaterTextureGenerator
                 // Subtle breaking foam filaments near outer wave shoulders (keep crisp & filamentous, not blotchy)
                 float shoulder = SmoothStep(halfWidth * 0.45f, halfWidth * 0.88f, distFromCenter)
                                * (1f - SmoothStep(halfWidth * 0.88f, halfWidth + 0.06f, distFromCenter));
-                float foam = Clamp01((foamRaw * 1.45f + shoulder * MathF.Pow(ridgeFine, 3.6f) * 0.42f) - 0.14f);
+                float foam = Clamp01((foamRaw * 1.15f + shoulder * MathF.Pow(ridgeFine, 3.6f) * 0.36f) - 0.14f);
                 foam = MathF.Pow(foam, 1.25f) * SmoothStep(0.06f, 0.38f, alpha);
 
                 // --- Blue (B): Soft Density / Depth Modulation ---
